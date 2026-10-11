@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useMemo, useRef, useState, type PointerEvent } from 'react'
+import { useCallback, useEffect, useId, useMemo, useRef, useState, type PointerEvent, type ReactNode } from 'react'
 import { LocateFixed, Minus, Plus } from 'lucide-react'
 import { parcelPoint, type SurveyParcel, type SurveyVillage } from '../lib/farmSurveyMap'
 
@@ -33,14 +33,16 @@ function mercator([longitude, latitude]: [number, number]) {
 }
 
 /** Cadastral geometry is preprojected once; moving the map changes one SVG group. */
-export function EstateMapCanvas({ items, selectedId, holdingIds, approximateHoldingIds, showSubdivisions, focusId, estateFocusRequest = 0, onSelect }: {
+export function EstateMapCanvas({ items, selectedId, holdingIds, approximateHoldingIds, estimatedHoldings, showSubdivisions, focusId, estateFocusRequest = 0, actions, onSelect }: {
   items: EstateMapParcel[]
   selectedId: string | null
   holdingIds: ReadonlySet<string>
   approximateHoldingIds?: ReadonlySet<string>
+  estimatedHoldings?: ReadonlyMap<string, string>
   showSubdivisions: boolean
   focusId: string | null
   estateFocusRequest?: number
+  actions?: ReactNode
   onSelect: (id: string) => void
 }) {
   const [view, setView] = useState(START)
@@ -51,6 +53,7 @@ export function EstateMapCanvas({ items, selectedId, holdingIds, approximateHold
   const svgRef = useRef<SVGSVGElement | null>(null)
   const viewRef = useRef(START), pointers = useRef(new Map<number, Pointer>()), moved = useRef(false), suppressClick = useRef(false)
   const initialEstateFocus = useRef(false), lastEstateFocusRequest = useRef(estateFocusRequest), lastEstateFocusHeight = useRef(canvasHeight)
+  const cameraFrame = useRef<number | null>(null), cameraDelay = useRef<ReturnType<typeof setTimeout> | null>(null), manualView = useRef(false)
   useEffect(() => {
     const svg = svgRef.current
     if (!svg || typeof ResizeObserver === 'undefined') return
@@ -95,6 +98,13 @@ export function EstateMapCanvas({ items, selectedId, holdingIds, approximateHold
     return { paths, villageLabels, scale, offsetX, offsetY, west, north }
   }, [items, canvasHeight])
 
+  // User-requested visual estimates stay inside the parent outline, including its holes.
+  const estimatedAreas = useMemo(() => drawing?.paths.flatMap((path, index) => {
+    if (!path.centre || !holdingIds.has(path.item.id) || !approximateHoldingIds?.has(path.item.id) || !estimatedHoldings?.has(path.item.id)) return []
+    const rx = (path.bounds.maxX - path.bounds.minX) * .25, ry = (path.bounds.maxY - path.bounds.minY) * .25
+    return [{ ...path, rx, ry, clipId: `${gridId}-estimate-${index}`, label: estimatedHoldings.get(path.item.id)! }]
+  }) ?? [], [drawing, holdingIds, approximateHoldingIds, estimatedHoldings, gridId])
+
   const tiles = useMemo(() => {
     if (!drawing) return []
     const z = Math.max(1, Math.min(19, Math.floor(Math.log2(drawing.scale * view.zoom * density / 256))))
@@ -110,24 +120,63 @@ export function EstateMapCanvas({ items, selectedId, holdingIds, approximateHold
   }, [drawing, view, canvasHeight, density])
 
   const update = useCallback((next: View) => { const value = bound(next, canvasHeight); viewRef.current = value; setView(value) }, [canvasHeight])
-  function reset() { pointers.current.clear(); moved.current = false; suppressClick.current = false; update(START) }
-  useEffect(() => { reset(); if (!items.length) initialEstateFocus.current = false }, [items]) // A village filter refits its visible geometry.
+  const stopMotion = useCallback(() => {
+    if (cameraDelay.current !== null) clearTimeout(cameraDelay.current)
+    if (cameraFrame.current !== null) cancelAnimationFrame(cameraFrame.current)
+    cameraDelay.current = null; cameraFrame.current = null
+  }, [])
+  const takeControl = useCallback(() => { stopMotion(); initialEstateFocus.current = true; manualView.current = true }, [stopMotion])
+  const animateTo = useCallback((next: View, delay = 0) => {
+    stopMotion()
+    const target = bound(next, canvasHeight)
+    if (window.matchMedia?.('(prefers-reduced-motion: reduce)').matches || typeof requestAnimationFrame === 'undefined') { update(target); return }
+    function begin() {
+      cameraDelay.current = null
+      const start = viewRef.current
+      let started: number | null = null
+      function frame(timestamp: number) {
+        started ??= timestamp
+        const progress = Math.min(1, (timestamp - started) / 1200)
+        const ease = progress < .5 ? 4 * progress ** 3 : 1 - (-2 * progress + 2) ** 3 / 2
+        const zoom = Math.exp(Math.log(start.zoom) + (Math.log(target.zoom) - Math.log(start.zoom)) * ease)
+        // Interpolate the map centre in world coordinates to keep the flight smooth at every scale.
+        const centre = (size: number, from: number, to: number) => (size / 2 - from) / start.zoom * (1 - ease) + (size / 2 - to) / target.zoom * ease
+        update(progress === 1 ? target : { zoom, x: WIDTH / 2 - centre(WIDTH, start.x, target.x) * zoom, y: canvasHeight / 2 - centre(canvasHeight, start.y, target.y) * zoom })
+        cameraFrame.current = progress < 1 ? requestAnimationFrame(frame) : null
+      }
+      cameraFrame.current = requestAnimationFrame(frame)
+    }
+    if (delay) cameraDelay.current = setTimeout(begin, delay)
+    else begin()
+  }, [canvasHeight, stopMotion, update])
+  useEffect(() => () => { stopMotion(); initialEstateFocus.current = false }, [stopMotion])
+  function reset() { takeControl(); pointers.current.clear(); moved.current = false; suppressClick.current = false; update(START) }
+  useEffect(() => {
+    stopMotion(); pointers.current.clear(); moved.current = false; suppressClick.current = false; update(START)
+    if (!items.length) { initialEstateFocus.current = false; manualView.current = false }
+  }, [items]) // A village filter refits its visible geometry.
   useEffect(() => {
     const requested = estateFocusRequest !== lastEstateFocusRequest.current
     const resized = canvasHeight !== lastEstateFocusHeight.current
-    if (!drawing || (initialEstateFocus.current && !requested && !resized)) return
+    lastEstateFocusHeight.current = canvasHeight
+    if (!drawing || (initialEstateFocus.current && !requested && (!resized || manualView.current))) return
     const matches = drawing.paths.filter(path => holdingIds.has(path.item.id))
     if (!matches.length) return
-    // A missing Hissa contributes its location marker, not an unrelated whole-survey extent.
-    const bounds = matches.map(path => approximateHoldingIds?.has(path.item.id) && path.centre
-      ? { minX: path.centre[0], maxX: path.centre[0], minY: path.centre[1], maxY: path.centre[1] } : path.bounds)
+    // Include requested estimated shading; other missing Hissas contribute their marker only.
+    const bounds = matches.map(path => {
+      const estimate = estimatedAreas.find(area => area.item.id === path.item.id)
+      return approximateHoldingIds?.has(path.item.id) && path.centre
+        ? { minX: path.centre[0] - (estimate?.rx ?? 0), maxX: path.centre[0] + (estimate?.rx ?? 0), minY: path.centre[1] - (estimate?.ry ?? 0), maxY: path.centre[1] + (estimate?.ry ?? 0) } : path.bounds
+    })
     const minX = Math.min(...bounds.map(bounds => bounds.minX)), maxX = Math.max(...bounds.map(bounds => bounds.maxX))
     const minY = Math.min(...bounds.map(bounds => bounds.minY)), maxY = Math.max(...bounds.map(bounds => bounds.maxY))
     // Leave room above and below the estate for the floating map controls.
     const zoom = Math.min(MAX_ZOOM, Math.max(1, Math.min(WIDTH * .76 / Math.max(maxX - minX, 1), canvasHeight * .58 / Math.max(maxY - minY, 1))))
-    update({ zoom, x: WIDTH / 2 - (minX + maxX) / 2 * zoom, y: canvasHeight * .52 - (minY + maxY) / 2 * zoom })
-    initialEstateFocus.current = true; lastEstateFocusRequest.current = estateFocusRequest; lastEstateFocusHeight.current = canvasHeight
-  }, [drawing, holdingIds, approximateHoldingIds, estateFocusRequest, canvasHeight, update])
+    const opening = !initialEstateFocus.current || cameraDelay.current !== null
+    animateTo({ zoom, x: WIDTH / 2 - (minX + maxX) / 2 * zoom, y: canvasHeight * .52 - (minY + maxY) / 2 * zoom }, opening && !requested ? 550 : 0)
+    initialEstateFocus.current = true; manualView.current = false; lastEstateFocusRequest.current = estateFocusRequest
+  }, [drawing, holdingIds, approximateHoldingIds, estimatedAreas, estateFocusRequest, canvasHeight, animateTo])
+  useEffect(() => { if (selectedId) takeControl() }, [selectedId, takeControl])
   useEffect(() => {
     if (!focusId || !drawing) return
     const path = drawing.paths.find(item => item.item.id === focusId)
@@ -136,12 +185,14 @@ export function EstateMapCanvas({ items, selectedId, holdingIds, approximateHold
     const zoom = Math.min(MAX_ZOOM, Math.max(2, Math.min(WIDTH * .5 / Math.max(width, 1), canvasHeight * .5 / Math.max(height, 1))))
     const isPhone = (svgRef.current?.getBoundingClientRect().width || WIDTH) < 768
     const anchor = { x: isPhone ? WIDTH / 2 : WIDTH * .4, y: isPhone ? canvasHeight * .28 : canvasHeight / 2 }
+    takeControl()
     update({ zoom, x: anchor.x - path.centre[0] * zoom, y: anchor.y - path.centre[1] * zoom })
   }, [drawing, focusId])
   const zoomBy = useCallback((amount: number, anchor = { x: WIDTH / 2, y: canvasHeight / 2 }) => {
+    takeControl()
     const current = viewRef.current, zoom = Math.min(MAX_ZOOM, Math.max(1, current.zoom * amount)), ratio = zoom / current.zoom
     update({ zoom, x: anchor.x - (anchor.x - current.x) * ratio, y: anchor.y - (anchor.y - current.y) * ratio })
-  }, [canvasHeight, update])
+  }, [canvasHeight, update, takeControl])
   useEffect(() => {
     const svg = svgRef.current
     if (!svg) return
@@ -163,6 +214,7 @@ export function EstateMapCanvas({ items, selectedId, holdingIds, approximateHold
       if (pointers.current.size) { gestureScale = null; return }
       const { scale } = event as MapGestureEvent
       gestureScale = Number.isFinite(scale) && scale > 0 ? scale : 1
+      takeControl()
       moved.current = true; suppressClick.current = true
     }
     function gestureChange(event: Event) {
@@ -187,9 +239,10 @@ export function EstateMapCanvas({ items, selectedId, holdingIds, approximateHold
       svg.removeEventListener('gesturechange', gestureChange)
       svg.removeEventListener('gestureend', gestureEnd)
     }
-  }, [canvasHeight, zoomBy])
+  }, [canvasHeight, zoomBy, takeControl])
   function down(event: PointerEvent<SVGSVGElement>) {
     if (event.pointerType === 'mouse' && event.button !== 0) return
+    takeControl()
     if (!pointers.current.size) { moved.current = false; suppressClick.current = false }
     const p = position(event.currentTarget, event.clientX, event.clientY, canvasHeight)
     const target = event.target instanceof Element ? event.target.closest('[data-estate-parcel]') : null
@@ -231,21 +284,38 @@ export function EstateMapCanvas({ items, selectedId, holdingIds, approximateHold
   const selected = drawing?.paths.find(path => path.item.id === selectedId)
   const visible = useMemo(() => drawing?.paths.filter(path => path.item.level === 'whole_survey' || showSubdivisions || path.item.id === selectedId || holdingIds.has(path.item.id))
     .sort((a, b) => Number(a.item.level === 'hissa') - Number(b.item.level === 'hissa') || Number(holdingIds.has(a.item.id)) - Number(holdingIds.has(b.item.id))) ?? [], [drawing, showSubdivisions, selectedId, holdingIds])
+  const surveyLabels = useMemo(() => {
+    if (!drawing) return []
+    const ownedSurveys = new Set(drawing.paths.filter(path => holdingIds.has(path.item.id)).map(path => `${path.item.village.id}:${path.item.parcel.survey}`))
+    const occupied: { left: number; right: number; top: number; bottom: number }[] = []
+    return drawing.paths.filter(path => {
+      if (path.item.level !== 'whole_survey' || !path.centre || path.item.id === selectedId || ownedSurveys.has(`${path.item.village.id}:${path.item.parcel.survey}`)) return false
+      const x = view.x + path.centre[0] * view.zoom, y = view.y + path.centre[1] * view.zoom
+      const labelWidth = path.item.parcel.survey.length * 6 + 8
+      if (x < 0 || x > WIDTH || y < 0 || y > canvasHeight || (path.bounds.maxX - path.bounds.minX) * view.zoom * density < labelWidth || (path.bounds.maxY - path.bounds.minY) * view.zoom * density < 16) return false
+      const rect = { left: x * density - labelWidth / 2, right: x * density + labelWidth / 2, top: y * density - 8, bottom: y * density + 8 }
+      if (occupied.some(other => rect.left < other.right && rect.right > other.left && rect.top < other.bottom && rect.bottom > other.top)) return false
+      occupied.push(rect)
+      return true
+    })
+  }, [drawing, holdingIds, selectedId, view, canvasHeight, density])
   // The hundreds of outlines and labels retain their React nodes while panning.
   const outlines = useMemo(() => visible.map(({ item, d }) => <path key={item.id} d={d} fillRule="evenodd" vectorEffect="non-scaling-stroke" data-estate-parcel={item.id} className={`oe-parcel oe-village-${item.village.id}${item.level === 'hissa' ? ' oe-hissa' : ''}${approximateHoldingIds?.has(item.id) ? ' oe-approximate-parcel' : ''}${holdingIds.has(item.id) && !approximateHoldingIds?.has(item.id) ? ' oe-holding' : ''}${selectedId === item.id ? ' oe-selected' : ''}`} onClick={() => { if (!suppressClick.current) onSelect(item.id) }}><title>{selectedId === item.id ? `${item.village.name} · Survey ${item.parcel.survey}${item.parcel.hissa ? ` / Hissa ${item.parcel.hissa}` : ''}` : `${item.village.name} · Select for parcel details`}</title></path>), [visible, holdingIds, approximateHoldingIds, selectedId, onSelect])
   return <>
     <svg ref={svgRef} className="oe-map-canvas" viewBox={`0 0 ${WIDTH} ${canvasHeight}`} role="img" aria-label="Hebbasale and Devihalli official survey map" style={{ touchAction: 'none', userSelect: 'none' }} onPointerDown={down} onPointerMove={move} onPointerUp={event => end(event)} onPointerCancel={event => end(event, true)} onLostPointerCapture={event => end(event, true)}>
-      <defs><pattern id={gridId} width="32" height="32" patternUnits="userSpaceOnUse"><path d="M 32 0 L 0 0 0 32" fill="none" stroke="#dce4d7" strokeWidth=".6" /></pattern></defs>
+      <defs><pattern id={gridId} width="32" height="32" patternUnits="userSpaceOnUse"><path d="M 32 0 L 0 0 0 32" fill="none" stroke="#dce4d7" strokeWidth=".6" /></pattern>{estimatedAreas.map(area => <clipPath key={area.clipId} id={area.clipId} clipPathUnits="userSpaceOnUse"><path d={area.d} clipRule="evenodd" /></clipPath>)}</defs>
       <rect width={WIDTH} height={canvasHeight} fill={`url(#${gridId})`} />
       <g data-estate-map-view transform={`translate(${view.x} ${view.y}) scale(${view.zoom})`}>
         {tiles.map(tile => <foreignObject key={tile.id} x={tile.x} y={tile.y} width={tile.size + .05} height={tile.size + .05} className="oe-street-tile"><img src={tile.src} alt="" aria-hidden="true" draggable={false} referrerPolicy="strict-origin-when-cross-origin" onError={event => { event.currentTarget.style.opacity = '0'; setTileError(true) }} /></foreignObject>)}
         {outlines}
+        {estimatedAreas.map(area => <g key={area.item.id} className="oe-estimated-holding" data-estate-parcel={area.item.id} clipPath={`url(#${area.clipId})`} onClick={() => { if (!suppressClick.current) onSelect(area.item.id) }}><ellipse cx={area.centre![0]} cy={area.centre![1]} rx={area.rx} ry={area.ry} vectorEffect="non-scaling-stroke" /><title>Our estate · {area.label} · Estimated middle area; Hissa outline unavailable</title></g>)}
+        <g aria-hidden="true" className="oe-survey-labels">{surveyLabels.map(({ item, centre }) => <text key={item.id} className="oe-survey-label" data-survey-label={item.id} x={centre![0]} y={centre![1]} textAnchor="middle" dominantBaseline="central" fontSize={10 * screenScale / view.zoom} strokeWidth={2 * screenScale / view.zoom}>{item.parcel.survey}</text>)}</g>
         {view.zoom < 3 && drawing?.villageLabels.map(({ village, x, y }) => <text className="oe-village-label" key={village.id} x={x} y={y} textAnchor="middle" fontSize={18 * screenScale / view.zoom}>{village.name}</text>)}
         {drawing?.paths.filter(path => holdingIds.has(path.item.id) && path.centre).map(({ item, centre }) => <g key={`marker-${item.id}`} className={`oe-holder-marker${approximateHoldingIds?.has(item.id) ? ' oe-approximate-marker' : ''}`} transform={`translate(${centre![0]} ${centre![1]}) scale(${screenScale / view.zoom})`} data-estate-parcel={item.id} onClick={() => { if (!suppressClick.current) onSelect(item.id) }}><circle r="11" /><path d="M-4 0 L-1 3 L5-4" /><title>Our estate · Select for RTC details{approximateHoldingIds?.has(item.id) ? ' · Approximate location; Hissa outline unavailable' : ''}</title></g>)}
-        {selected?.centre && <g className="oe-selection-pin" transform={`translate(${selected.centre[0]} ${selected.centre[1]}) scale(${screenScale / view.zoom})`}><circle r="17" /><circle r="5" /><text className="oe-selected-label" y="-26" textAnchor="middle">{selected.item.parcel.survey}{selected.item.parcel.hissa ? ` / ${selected.item.parcel.hissa}` : ''}</text></g>}
+        {selected?.centre && <g className="oe-selection-pin" transform={`translate(${selected.centre[0]} ${selected.centre[1]}) scale(${screenScale / view.zoom})`}><circle r="17" /><circle r="5" /><text className="oe-selected-label" y="-26" textAnchor="middle">{estimatedHoldings?.get(selected.item.id) ?? `${selected.item.parcel.survey}${selected.item.parcel.hissa ? ` / ${selected.item.parcel.hissa}` : ''}`}</text></g>}
       </g>
     </svg>
-    <div className="oe-map-controls" aria-label="Map controls"><button type="button" aria-label="Zoom in" disabled={view.zoom >= MAX_ZOOM} onClick={() => zoomBy(1.5)}><Plus size={19} /></button><button type="button" aria-label="Zoom out" disabled={view.zoom <= 1} onClick={() => zoomBy(1 / 1.5)}><Minus size={19} /></button><button type="button" aria-label="Fit village map" onClick={reset}><LocateFixed size={19} /></button></div>
+    <div className="oe-map-controls" aria-label="Map controls"><button type="button" aria-label="Zoom in" disabled={view.zoom >= MAX_ZOOM} onClick={() => zoomBy(1.5)}><Plus size={19} /></button><button type="button" aria-label="Zoom out" disabled={view.zoom <= 1} onClick={() => zoomBy(1 / 1.5)}><Minus size={19} /></button><button type="button" aria-label="Fit village map" onClick={reset}><LocateFixed size={19} /></button>{actions}</div>
     <span className="oe-map-compass" aria-label="North">N<span>↑</span></span>
     {tileError && <p className="oe-tile-error" role="status">Street background unavailable. Survey outlines are still available.</p>}
   </>

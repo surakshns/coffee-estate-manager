@@ -2,6 +2,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { StrictMode } from 'react'
 import { OurEstate } from './OurEstate'
 import { EstateMapCanvas, type EstateMapParcel } from './EstateMapCanvas'
 import type { SurveyParcel } from '../lib/farmSurveyMap'
@@ -30,10 +31,11 @@ class TestPointerEvent extends MouseEvent {
 }
 beforeEach(() => {
   vi.clearAllMocks(); api.record = null; vi.stubGlobal('PointerEvent', TestPointerEvent)
+  vi.stubGlobal('matchMedia', (query: string) => ({ matches: query === '(prefers-reduced-motion: reduce)' }))
   api.whole.mockImplementation(async village => result(village.id === 'hebbasale' ? [whole] : [devi]))
   api.hissa.mockImplementation(async village => result(village.id === 'hebbasale' ? [hissa] : []))
 })
-afterEach(() => { cleanup(); vi.unstubAllGlobals(); document.body.style.overflow = '' })
+afterEach(() => { cleanup(); vi.useRealTimers(); vi.unstubAllGlobals(); document.body.style.overflow = '' })
 async function mapsReady() { await waitFor(() => expect(document.querySelector('[data-estate-parcel="2301110012:whole_survey:12::"]')).toBeTruthy()) }
 
 describe('Our Estate map', () => {
@@ -57,7 +59,7 @@ describe('Our Estate map', () => {
     expect(exit).toHaveBeenCalledOnce()
     unmount(); expect(document.body.style.overflow).toBe('auto')
   })
-  it('colours only the exact owned Hissa and shows estate acreage when that Hissa is selected', async () => {
+  it('colours the exact owned Hissa, labels other surveys and keeps total acreage in the holder bar', async () => {
     const user = userEvent.setup()
     render(<OurEstate userId="synthetic-user" targetName="Synthetic holder" ownershipTotalAcres={4.25} ownershipMatches={[{ villageCode: '2301110012', surveyNumber: '12', surnoc: '*', hissaNumber: '1A' }]} />)
     await mapsReady()
@@ -65,11 +67,17 @@ describe('Our Estate map', () => {
     expect(hissaPath.classList.contains('oe-holding')).toBe(true)
     expect(document.querySelector('[data-estate-parcel="2301110012:whole_survey:12::"]')!.classList.contains('oe-holding')).toBe(false)
     expect(document.querySelector('.oe-selected-label')).toBeNull()
-    expect(document.querySelector('.oe-survey-label')).toBeNull()
+    await user.click(screen.getByRole('button', { name: 'Fit village map' }))
+    expect(document.querySelector('[data-survey-label="2301110038:whole_survey:45::"]')?.textContent).toBe('45')
+    expect(document.querySelector('[data-survey-label="2301110012:whole_survey:12::"]')).toBeNull()
     expect(screen.queryByLabelText('Estate recorded acreage')).toBeNull()
     fireEvent.click(hissaPath)
-    expect(screen.getByLabelText('Estate recorded acreage').textContent).toContain('4.25 acres')
+    expect(screen.queryByLabelText('Estate recorded acreage')).toBeNull()
+    expect(screen.getByRole('complementary', { name: 'Selected estate parcel' }).textContent).not.toContain('4.25')
     expect(document.querySelector('.oe-selected-label')?.textContent).toBe('12 / 1A')
+    await user.click(screen.getByRole('button', { name: /Synthetic holder/ }))
+    expect(screen.getByLabelText('Matching holder recorded acreage').textContent).toContain('4.25 acres')
+    expect(screen.queryByRole('complementary', { name: 'Selected estate parcel' })).toBeNull()
     await user.click(screen.getByRole('button', { name: 'Focus my estate' }))
     expect(screen.queryByRole('complementary', { name: 'Selected estate parcel' })).toBeNull()
     expect(document.querySelector('.oe-selected-label')).toBeNull()
@@ -82,6 +90,65 @@ describe('Our Estate map', () => {
     expect(api.details).toHaveBeenLastCalledWith(expect.objectContaining({ initialRecord: identity }))
     expect(document.querySelector('[data-estate-parcel="2301110038:whole_survey:45::"]')!.classList.contains('oe-holding')).toBe(false)
     expect(document.querySelector('[data-estate-parcel="2301110038:whole_survey:45::"]')!.classList.contains('oe-approximate-parcel')).toBe(true)
+    expect(document.querySelector('.oe-estimated-holding')).toBeNull()
+  })
+  it('fills exact 418/2 and adds a selectable, clipped green middle estimate for unmapped 67/3', async () => {
+    const survey418 = { ...whole, key: '418::', survey: '418' }
+    const hissa2 = { ...hissa, key: '418:*:2', survey: '418', hissa: '2', polygons: [[[[75, 13], [75.004, 13], [75.004, 13.004], [75, 13.004], [75, 13]]]] } satisfies SurveyParcel
+    api.whole.mockImplementation(async village => result(village.id === 'hebbasale' ? [survey418] : [{ ...devi, key: '67::', survey: '67' }]))
+    api.hissa.mockImplementation(async village => result(village.id === 'hebbasale' ? [hissa2] : []))
+    const missing = { villageCode: '2301110038', surveyNumber: '67', surnoc: '*', hissaNumber: '3' }
+    render(<OurEstate userId="synthetic-user" targetName="Synthetic holder" ownershipMatches={[{ villageCode: '2301110012', surveyNumber: '418', surnoc: '*', hissaNumber: '2' }, missing]} />)
+    await waitFor(() => expect(document.querySelector('.oe-holding')).toBeTruthy())
+    expect(document.querySelector('path[data-estate-parcel="2301110012:hissa:418:*:2"]')!.classList.contains('oe-holding')).toBe(true)
+    expect(document.querySelector('path[data-estate-parcel="2301110012:whole_survey:418::"]')!.classList.contains('oe-holding')).toBe(false)
+    const marker = document.querySelector('.oe-approximate-marker')!
+    expect(marker.getAttribute('data-estate-parcel')).toBe('2301110038:whole_survey:67::')
+    expect(marker.textContent).toContain('Hissa outline unavailable')
+    const estimate = document.querySelector('.oe-estimated-holding')!
+    expect(screen.getByLabelText('Estimated area · Hissa border unavailable').textContent).toContain('Estimated area')
+    expect(estimate.getAttribute('data-estate-parcel')).toBe('2301110038:whole_survey:67::')
+    expect(estimate.textContent).toContain('67 / 3 · Estimated middle area')
+    const clipId = /url\(#(.+)\)/.exec(estimate.getAttribute('clip-path')!)![1]
+    const clip = document.getElementById(clipId)!.querySelector('path')!
+    const wholePath = document.querySelector('path[data-estate-parcel="2301110038:whole_survey:67::"]')!
+    expect(clip.getAttribute('d')).toBe(wholePath.getAttribute('d'))
+    expect(clip.getAttribute('clip-rule')).toBe('evenodd')
+    const ellipse = estimate.querySelector('ellipse')!
+    expect(Number(ellipse.getAttribute('rx'))).toBeGreaterThan(0)
+    expect(Number(ellipse.getAttribute('ry'))).toBeGreaterThan(0)
+    fireEvent.click(ellipse)
+    expect(api.details).toHaveBeenLastCalledWith(expect.objectContaining({ initialRecord: missing }))
+    expect(document.querySelector('.oe-selected-label')?.textContent).toBe('67 / 3')
+    expect(screen.getByLabelText('Estimated holding area').textContent).toContain('green middle area for 67 / 3 is estimated')
+    expect(wholePath.classList.contains('oe-holding')).toBe(false)
+  })
+  it('uses the official green Hissa outline when 67/3 has exact geometry', async () => {
+    const survey67 = { ...devi, key: '67::', survey: '67' }
+    const hissa3 = { ...survey67, key: '67:*:3', surnoc: '*', hissa: '3' }
+    api.whole.mockImplementation(async village => result(village.id === 'hebbasale' ? [whole] : [survey67]))
+    api.hissa.mockImplementation(async village => result(village.id === 'hebbasale' ? [hissa] : [hissa3]))
+    render(<OurEstate userId="synthetic-user" targetName="Synthetic holder" ownershipMatches={[{ villageCode: '2301110038', surveyNumber: '67', surnoc: '*', hissaNumber: '3' }]} />)
+    await mapsReady()
+    expect(document.querySelector('path[data-estate-parcel="2301110038:hissa:67:*:3"]')!.classList.contains('oe-holding')).toBe(true)
+    expect(document.querySelector('.oe-estimated-holding')).toBeNull()
+    expect(document.querySelector('.oe-approximate-marker')).toBeNull()
+  })
+  it('groups the map actions with zoom controls and closes compact search after a result is chosen', async () => {
+    const user = userEvent.setup()
+    render(<OurEstate userId="synthetic-user" onOpenMenu={vi.fn()} />)
+    await mapsReady()
+    for (const name of ['Zoom in', 'Zoom out', 'Fit village map', 'Focus my estate', 'Hissa outlines', 'Refresh maps', 'Open estate navigation']) {
+      expect(screen.getByRole('button', { name }).closest('.oe-map-controls')).toBeTruthy()
+    }
+    const toggle = screen.getByRole('button', { name: 'Open map search' })
+    await user.click(toggle)
+    expect(toggle.getAttribute('aria-expanded')).toBe('true')
+    expect(document.activeElement).toBe(screen.getByRole('searchbox'))
+    await user.type(screen.getByRole('searchbox'), '12 / 1A')
+    await user.click(screen.getByRole('button', { name: /Survey 12 \/ 1A/ }))
+    expect(toggle.getAttribute('aria-expanded')).toBe('false')
+    expect(screen.getByRole('region', { name: 'Selected parcel details' }).textContent).toContain('12 · 1A')
   })
   it('shows additional exact recorded names beneath the existing main holder', async () => {
     const user = userEvent.setup()
@@ -207,6 +274,91 @@ describe('estate map gestures', () => {
     fireEvent(svg, event)
     return event
   }
+  function motion() {
+    vi.useFakeTimers()
+    vi.stubGlobal('matchMedia', () => ({ matches: false }))
+    vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) => window.setTimeout(() => callback(Date.now()), 16))
+    vi.stubGlobal('cancelAnimationFrame', (frame: number) => window.clearTimeout(frame))
+  }
+  const far: EstateMapParcel = { ...item, id: 'distant-parcel', parcel: { ...devi, polygons: [[[[75.1, 13], [75.11, 13], [75.11, 13.01], [75.1, 13.01], [75.1, 13]]]] } }
+  const flightItems = [item, far]
+  const flightProps = { items: flightItems, selectedId: null, holdingIds: new Set([item.id]), showSubdivisions: false, focusId: null, onSelect: vi.fn() }
+  it('reveals small survey labels at readable zoom and avoids duplicating the selected number', () => {
+    const tiny: EstateMapParcel = { ...item, id: 'small-parcel', parcel: { ...whole, key: '13::', survey: '13', polygons: [[[[75.02, 13], [75.0203, 13], [75.0203, 13.0003], [75.02, 13.0003], [75.02, 13]]]] } }
+    const props = { items: [item, far, tiny], selectedId: null, holdingIds: new Set<string>(), showSubdivisions: false, focusId: null, onSelect: vi.fn() }
+    const { rerender } = render(<EstateMapCanvas {...props} />)
+    expect(document.querySelector('[data-survey-label="synthetic-parcel"]')?.textContent).toBe('12')
+    expect(document.querySelector('[data-survey-label="distant-parcel"]')?.textContent).toBe('45')
+    expect(document.querySelector('[data-survey-label="small-parcel"]')).toBeNull()
+    rerender(<EstateMapCanvas {...props} focusId={tiny.id} />)
+    expect(document.querySelector('[data-survey-label="small-parcel"]')?.textContent).toBe('13')
+    rerender(<EstateMapCanvas {...props} focusId={tiny.id} selectedId={tiny.id} />)
+    expect(document.querySelector('[data-survey-label="small-parcel"]')).toBeNull()
+    expect(document.querySelector('.oe-selected-label')?.textContent).toBe('13')
+  })
+  it('shows the complete map before smoothly flying to the estate, including under Strict Mode', () => {
+    motion()
+    render(<StrictMode><EstateMapCanvas {...flightProps} /></StrictMode>)
+    expect(mapView()).toEqual([0, 0, 1])
+    act(() => vi.advanceTimersByTime(549))
+    expect(mapView()).toEqual([0, 0, 1])
+    act(() => vi.advanceTimersByTime(600))
+    const intermediate = mapView()[2]
+    expect(intermediate).toBeGreaterThan(1)
+    act(() => vi.advanceTimersByTime(700))
+    expect(mapView()[2]).toBeGreaterThan(intermediate)
+    expect(vi.getTimerCount()).toBe(0)
+  })
+  it('cancels the opening flight when zoom is clicked and leaves later matching updates alone', () => {
+    motion()
+    const { rerender } = render(<EstateMapCanvas {...flightProps} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Zoom in' }))
+    expect(mapView()[2]).toBe(1.5)
+    act(() => vi.advanceTimersByTime(2000))
+    expect(mapView()[2]).toBe(1.5)
+    rerender(<EstateMapCanvas {...flightProps} holdingIds={new Set([item.id, far.id])} />)
+    expect(mapView()[2]).toBe(1.5)
+  })
+  it.each(['drag', 'wheel', 'Safari pinch', 'selection', 'fit map'])('stops an active opening flight on %s', interaction => {
+    motion()
+    const { rerender } = render(<EstateMapCanvas {...flightProps} />)
+    act(() => vi.advanceTimersByTime(950))
+    expect(mapView()[2]).toBeGreaterThan(1)
+    const svg = screen.getByRole('img')
+    if (interaction === 'drag') {
+      fireEvent.pointerDown(svg, { pointerId: 1, clientX: 500, clientY: 350 })
+      fireEvent.pointerMove(svg, { pointerId: 1, clientX: 530, clientY: 370 })
+    } else if (interaction === 'wheel') fireEvent.wheel(svg, { ctrlKey: true, deltaY: -20 })
+    else if (interaction === 'Safari pinch') { gesture(svg, 'gesturestart', 1); gesture(svg, 'gesturechange', 1.2) }
+    else if (interaction === 'selection') rerender(<EstateMapCanvas {...flightProps} selectedId={item.id} />)
+    else fireEvent.click(screen.getByRole('button', { name: 'Fit village map' }))
+    const controlled = mapView()
+    act(() => vi.advanceTimersByTime(2000))
+    expect(mapView()).toEqual(controlled)
+    expect(vi.getTimerCount()).toBe(0)
+  })
+  it.each([100, 950])('cancels opening timers and frames when unmounted after %i ms', elapsed => {
+    motion()
+    const { unmount } = render(<EstateMapCanvas {...flightProps} />)
+    act(() => vi.advanceTimersByTime(elapsed))
+    expect(vi.getTimerCount()).toBeGreaterThan(0)
+    unmount()
+    expect(vi.getTimerCount()).toBe(0)
+  })
+  it('does not animate when reduced motion is preferred', () => {
+    const frame = vi.fn(); vi.stubGlobal('requestAnimationFrame', frame)
+    render(<EstateMapCanvas {...flightProps} />)
+    expect(mapView()[2]).toBeGreaterThan(2)
+    expect(frame).not.toHaveBeenCalled()
+  })
+  it('does not interrupt a manual view when ownership arrives later', () => {
+    motion()
+    const { rerender } = render(<EstateMapCanvas {...flightProps} holdingIds={new Set()} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Zoom in' }))
+    rerender(<EstateMapCanvas {...flightProps} />)
+    act(() => vi.advanceTimersByTime(2000))
+    expect(mapView()[2]).toBe(1.5)
+  })
   it('focuses late-arriving owned parcels once and lets a later request refit all holdings', () => {
     const far: EstateMapParcel = { ...item, id: 'distant-parcel', parcel: { ...devi, polygons: [[[[75.1, 13], [75.11, 13], [75.11, 13.01], [75.1, 13.01], [75.1, 13]]]] } }
     const items = [item, far], props = { items, selectedId: null, showSubdivisions: false, focusId: null, onSelect: vi.fn() }

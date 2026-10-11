@@ -5,19 +5,70 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { FarmIntelligence } from './FarmIntelligence'
 import { FarmOnboarding, validateFarmProfile } from './FarmOnboarding'
 import { emptyFarmProfile, emptyBlockCrop, type FarmSnapshot, type OfficialUpdate, type MarketPrice } from '../lib/farmIntelligence'
-const api=vi.hoisted(()=>({hook:vi.fn()}))
+import { estateFarmDetails } from '../lib/farmEstateProfile'
+import type { EstateHolderStatus } from '../lib/estateHoldingsClient'
+const api=vi.hoisted(()=>({hook:vi.fn(),holdings:vi.fn(),estateDetails:vi.fn()}))
 vi.mock('../hooks/useFarmIntelligence',()=>({useFarmIntelligence:api.hook}))
+vi.mock('../hooks/useEstateHoldings',()=>({useEstateHoldings:api.holdings}))
+vi.mock('../hooks/useFarmEstateDetails',()=>({useFarmEstateDetails:api.estateDetails}))
 const initial=():FarmSnapshot=>{const profile=emptyFarmProfile();profile.estate.id='estate-a';profile.estate.estate_name='Sample estate';profile.blocks=[{name:'Mixed block',area:6,area_unit:'acre',latitude:null,longitude:null,irrigation_type:null,water_source:null,notes:null,crops:[emptyBlockCrop('COFFEE'),emptyBlockCrop('PEPPER')]}];return {profile,updates:[],prices:[],sources:[],stations:[],observations:[],alerts:[]}}
 const update=(patch:Partial<OfficialUpdate>={}):OfficialUpdate=>({id:'u1',source_id:'coffee-board-news',source_name:'Coffee Board',source_url:'https://coffeeboard.gov.in/News.aspx',source_type:'official',source_authority_level:1,retrieved_at:'2026-10-07T01:00:00Z',source_published_at:'2026-09-07',source_updated_at:null,effective_from:null,effective_until:null,financial_year:null,season:null,raw_source_reference:'Test',verification_status:'OFFICIAL_CONFIRMED',title:'Arabica hybrid announcement',summary:'Two Arabica hybrids announced.',category:'government',crops:['COFFEE'],state:null,district:null,taluk:null,village:null,application_deadline:null,application_url:null,dedupe_key:'a'.repeat(64),details:{notice_subject:'arabica_hybrids'},...patch})
 const price=(patch:Partial<MarketPrice>={}):MarketPrice=>({id:'p1',source_id:'spices-board-prices',crop:'PEPPER',variety:null,grade:'Garbled',market:'Cochin',district:null,state:'Kerala',min_price:null,max_price:null,modal_price:null,average_price:723,unit:'INR/kg',price_date:'2026-10-05',price_kind:'indicative',source_url:'https://www.indianspices.com/',retrieved_at:'2026-10-07T01:00:00Z',...patch})
+const estateStatus: EstateHolderStatus = { holderName: 'Synthetic linked holder', configuredAt: '2026-10-07T01:00:00Z', matches: [{ identity: { villageCode: '2301110012', surveyNumber: '418', surnoc: '*', hissaNumber: '2' }, matchedAcres: 3.25, landCode: 'synthetic-418', lastCheckedAt: '2026-10-07T01:00:00Z' }, { identity: { villageCode: '2301110038', surveyNumber: '67', surnoc: '*', hissaNumber: '3' }, matchedAcres: 3.875, landCode: 'synthetic-67', lastCheckedAt: '2026-10-07T01:00:00Z' }], surveysTotal: 2, surveysChecked: 1, recordsChecked: 2, pending: 1, unavailable: 0, lastCheckedAt: '2026-10-07T01:00:00Z' }
+function connectEstate(status = estateStatus, complete = false) {
+  api.holdings.mockReturnValue({ ...api.holdings(), status, totals: { knownAcres: 7.125, totalAcres: complete ? 7.125 : null, uniqueRecords: 2, unknownCount: 0, overlapCount: 0, coverageComplete: complete }, coverage: complete ? 'All available records checked.' : 'The background check continues.' })
+  api.estateDetails.mockReturnValue({ details: estateFarmDetails(status, []), ready: true })
+}
 beforeEach(()=>{
   vi.clearAllMocks();vi.useFakeTimers({toFake:['Date']});vi.setSystemTime(new Date('2026-10-07T02:00:00Z'))
   Object.defineProperty(HTMLDialogElement.prototype,'showModal',{configurable:true,value:function(){this.setAttribute('open','')}})
   Object.defineProperty(HTMLDialogElement.prototype,'close',{configurable:true,value:function(){this.removeAttribute('open')}})
   api.hook.mockReturnValue({snapshot:initial(),loading:false,saving:false,setupReady:true,error:'',refresh:vi.fn(),save:vi.fn(),markRead:vi.fn()})
+  api.holdings.mockReturnValue({status:null,loading:false,ready:true,error:'',totals:{knownAcres:0,totalAcres:null,uniqueRecords:0,unknownCount:0,overlapCount:0,coverageComplete:false},coverage:'',refresh:vi.fn()})
+  api.estateDetails.mockReturnValue({details:null,ready:true})
 })
 afterEach(()=>{cleanup();vi.useRealTimers()})
 describe('Farm Intelligence safe presentation',()=>{
+  it('uses Our Estate land facts, notices in both villages and refreshes both data sources', async () => {
+    const snapshot = initial(); snapshot.profile!.estate.village = 'Old village'; snapshot.profile!.estate.total_area = 9
+    snapshot.updates = ['Hebbasale', 'Devihalli', 'Another village'].map((village, index) => update({ id: `local-${index}`, title: `${village} notice`, village, district: 'Hassan', taluk: 'Sakleshpur' }))
+    api.hook.mockReturnValue({ ...api.hook(), snapshot }); connectEstate()
+    const openEstate = vi.fn(), user = userEvent.setup()
+    render(<FarmIntelligence userId="owner-a" onOpenEstate={openEstate} />)
+    expect(screen.getByLabelText('Our Estate details').textContent).toContain('7.125 acres')
+    expect(screen.getByText('Recorded land · so far')).toBeTruthy()
+    expect(screen.getByText('Hebbasale notice')).toBeTruthy(); expect(screen.getByText('Devihalli notice')).toBeTruthy()
+    expect(screen.queryByText('Another village notice')).toBeNull()
+    await user.click(screen.getByRole('button', { name: 'View Our Estate' })); expect(openEstate).toHaveBeenCalledOnce()
+    await user.click(screen.getByRole('button', { name: 'Refresh' }))
+    expect(api.hook().refresh).toHaveBeenCalledOnce(); expect(api.holdings().refresh).toHaveBeenCalledOnce()
+    await user.click(screen.getByRole('button', { name: 'Edit estate profile' }))
+    expect((screen.getByLabelText('Total estate area') as HTMLInputElement).value).toBe('9')
+    await user.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Farm blocks' }))
+    expect((screen.getByLabelText('Block name') as HTMLInputElement).value).toBe('Mixed block')
+  })
+  it('prefills new farm setup from Our Estate and saves only after crop details are entered', async () => {
+    const snapshot = initial(); snapshot.profile = null
+    const save = vi.fn().mockResolvedValue(undefined); api.hook.mockReturnValue({ ...api.hook(), snapshot, save }); connectEstate(estateStatus, true)
+    const user = userEvent.setup(); render(<FarmIntelligence userId="owner-a" />)
+    expect(save).not.toHaveBeenCalled()
+    const form = within(screen.getByRole('form', { name: 'Quick estate setup' }))
+    await user.type(form.getByLabelText('First block name'), 'Upper block'); await user.click(form.getByRole('checkbox', { name: 'Coffee' }))
+    await user.click(form.getByRole('button', { name: 'Save my estate' }))
+    expect(save).toHaveBeenCalledWith(expect.objectContaining({ estate: expect.objectContaining({ total_area: 7.125, cultivated_area: null, survey_numbers: ['67/3', '418/2'], district: 'Hassan', taluk: 'Sakleshpur' }), blocks: [expect.objectContaining({ name: 'Upper block', area: null, crops: [expect.objectContaining({ crop: 'COFFEE', area: null })] })] }))
+  })
+  it('retains entered farm details when estate matches arrive while quick setup is open', async () => {
+    const snapshot = initial(); snapshot.profile = null; api.hook.mockReturnValue({ ...api.hook(), snapshot })
+    const user = userEvent.setup(), view = render(<FarmIntelligence userId="owner-a" />)
+    const form = within(screen.getByRole('form', { name: 'Quick estate setup' }))
+    await user.type(form.getByLabelText(/Estate name/), 'My entered estate'); await user.type(form.getByLabelText('First block name'), 'Upper block')
+    await user.click(form.getByRole('checkbox', { name: 'Pepper' }))
+    connectEstate({ ...estateStatus, matches: [estateStatus.matches[0]] }); view.rerender(<FarmIntelligence userId="owner-a" />)
+    expect((form.getByLabelText(/Estate name/) as HTMLInputElement).value).toBe('My entered estate')
+    expect((form.getByLabelText(/Village/) as HTMLInputElement).value).toBe('Hebbasale')
+    expect((form.getByLabelText('First block name') as HTMLInputElement).value).toBe('Upper block')
+    expect((form.getByRole('checkbox', { name: 'Pepper' }) as HTMLInputElement).checked).toBe(true)
+  })
   it('shows unavailable official observations and no estimated claim for every crop',()=>{
     render(<FarmIntelligence userId="owner-a"/>)
     expect(screen.getByText(/Official Karnataka rainfall data is unavailable/)).toBeTruthy()

@@ -15,6 +15,18 @@ Backend activation was completed for `mwqqetjgtmqeppckpwbf` on 7 October 2026. T
 
 Alerts are **in-app** priorities/read state in this release. The saved preferences control highlighting, not phone push delivery. The existing weekly-payment push reminders are separate. There is no Farm Intelligence push scheduler in V1.
 
+## Our Estate connection — 9 October 2026
+
+Farm Intelligence reads the same private holder status, deduplicated RTC shares and scan coverage as Our Estate through a shared hook. It refreshes that status every minute while visible, on returning to the page and with the page's Refresh button. The linked card shows the recorded holder, matched villages, survey/Hissa references and recorded acreage. A button returns to Our Estate for its map and full records.
+
+Matched land supplies the location and survey references for the briefing, quick setup and profile editor. Coordinates use a published matched Hissa point when available, with a labelled whole-survey reference as fallback. The estimated green 67/3 shading never supplies area or geometry. Notices are assessed against every matched village, so records in both Hebbasale and Devihalli receive their applicable local notices.
+
+An incomplete scan remains a measured subtotal and does not overwrite an existing confirmed profile area. A complete, unambiguous total can populate estate area in the profile's area unit. Cultivated area, physical blocks, crop presence, plants, infrastructure, total agricultural landholding and insurance are retained as independently entered details. No crop or policy is inferred from a holder match. Quick setup starts with the available estate fields and retains typed inputs when later matching results arrive. Profile persistence still occurs through the existing explicit Save actions.
+
+Both screens mount their private state with an account key and abort outstanding requests on account change. Geometry continues to use the authenticated public map cache; private holder data is not stored in that cache. No additional backend migration or function deployment is needed for this connection.
+
+Validation: all 650 tests across 57 files passed, including linked-area/unit handling, both-village notice matching, setup prefill, draft retention and the existing account-change/holder-choice regressions. TypeScript and the production build passed. Local Safari displayed the linked records and acreage with their incomplete-scan label. The frontend changes remain local pending publication.
+
 ## Install
 
 1. Preserve an existing configured `.env`; only copy `.env.example` when creating a new one. Set the public Supabase URL/publishable key. Never use a service-role key in React or a `VITE_` variable.
