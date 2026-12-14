@@ -55,17 +55,16 @@ function PricePanel({ crop, prices }: { crop: Crop; prices: MarketPrice[] }) {
   </section>
 }
 
-export function FarmIntelligence(props: { userId: string; onOpenEstate?: () => void }) {
+export function FarmIntelligence(props: { userId: string }) {
   return <AccountFarmIntelligence key={props.userId} {...props} />
 }
-function AccountFarmIntelligence({ userId, onOpenEstate }: { userId: string; onOpenEstate?: () => void }) {
+function AccountFarmIntelligence({ userId }: { userId: string }) {
   const { snapshot, loading, saving, setupReady, error, refresh, save, markRead } = useFarmIntelligence(userId)
   const holdings = useEstateHoldings(userId)
   const { details: estateDetails } = useFarmEstateDetails(userId, holdings.status)
   const [editing, setEditing] = useState(false), [draft, setDraft] = useState<FarmProfile | null>(null), [crop, setCrop] = useState<'ALL' | Crop>('ALL'), [category, setCategory] = useState('all'), [count, setCount] = useState(12), [notice, setNotice] = useState(''), [history, setHistory] = useState(false), [reading, setReading] = useState(false)
   const { profile: savedProfile, updates, prices, sources, stations, observations, alerts } = snapshot
   const profile = useMemo(() => linkedFarmProfile(savedProfile, estateDetails, holdings.totals), [savedProfile, estateDetails, holdings.totals])
-  const noIncludedSurveys = Boolean(holdings.status && !holdings.status.matches.length && (holdings.status.excludedIdentities?.length || holdings.status.excludedMatches?.length))
   const updateProfile = (update: OfficialUpdate) => profileForEstateUpdate(profile, estateDetails, update)
   const regional = !profile, location = profile?.estate ?? { taluk: 'Sakleshpur', district: 'Hassan', village: null }
   const relevant = useMemo(() => updates.filter(update => visibleFarmUpdate(update, profileForEstateUpdate(profile, estateDetails, update))), [profile, estateDetails, updates])
@@ -99,12 +98,6 @@ function AccountFarmIntelligence({ userId, onOpenEstate }: { userId: string; onO
     {!setupReady && !loading && <div className="fi-service-notice"><h2>Farm updates are being connected</h2><p>Your estate setup will be available when the data service is ready. Try refreshing in a moment.</p></div>}
     {loading && !updates.length && !profile ? <RecordLoading message="Loading weather, prices and official notices…" /> : <>
       <section className="fi-context"><div><span className="fi-eyebrow">{regional ? 'REGIONAL OVERVIEW' : 'YOUR ESTATE BRIEFING'}</span><h2>{profile?.estate.estate_name || [location.taluk, location.district].filter(Boolean).join(' & ')}</h2><p><MapPin size={15} />{[estateDetails?.villages.map(village => village.name).join(' / ') || location.village, location.taluk, location.district].filter(Boolean).join(' · ')}{regional ? ' · Not yet personalized' : ` · ${profile.blocks.length} physical ${profile.blocks.length === 1 ? 'block' : 'blocks'}`}</p></div><div className="fi-context-actions">{profile ? <><span>{estateCrops(profile).map(c => CROP_LABELS[c]).join(' · ') || 'Crops not recorded'}</span><button type="button" className="fi-light-button" onClick={() => openEditor()}>{savedProfile ? 'Edit estate profile' : 'Add farm details'}<ArrowUpRight size={16} /></button></> : <span>Browse the regional brief below.<br />Add your estate to tailor the notices.</span>}</div></section>
-      {holdings.status && <section className="fi-estate-source" aria-label="Our Estate details">
-        <div className="fi-section-heading"><div><span className="fi-eyebrow"><ShieldCheck size={14} /> FROM OUR ESTATE</span><h2>{holdings.status.holderName}</h2></div>{onOpenEstate && <button type="button" className="button-secondary" onClick={onOpenEstate}>View Our Estate<ArrowUpRight size={15} /></button>}</div>
-        <dl><div><dt>Recorded land{holdings.totals.totalAcres === null ? ' · so far' : ''}</dt><dd>{holdings.status.matches.length || noIncludedSurveys ? `${holdings.totals.knownAcres.toLocaleString('en-IN', { maximumFractionDigits: 3 })} acres` : 'Checking records'}</dd></div><div><dt>Villages</dt><dd>{estateDetails?.villages.map(village => village.name).join(' / ') || (noIncludedSurveys ? 'No villages included' : 'Awaiting matching records')}</dd></div><div><dt>Survey / Hissa</dt><dd>{estateDetails?.surveyNumbers.join(', ') || (noIncludedSurveys ? 'No surveys included' : 'Awaiting matching records')}</dd></div></dl>
-        <p className="fi-help">Location and land records come from Our Estate. {holdings.status.matches.some(match => match.manuallyIncluded) && 'Records added by you guide location; their acreage is counted only where your recorded holder share is independently verified. '}Crop, cultivated-area and policy details come from your farm profile.</p>
-        <details><summary>Estate record coverage</summary><p className="fi-help">{holdings.coverage}</p>{estateDetails?.anchor && <p className="fi-help">Map reference: {estateDetails.anchor.village.name} · survey {estateDetails.anchor.parcel.survey}{estateDetails.anchor.parcel.hissa ? ` / ${estateDetails.anchor.parcel.hissa}` : ''}{estateDetails.anchor.level === 'whole_survey' ? ' · whole-survey reference point' : ' · mapped Hissa reference point'}. Estimated green shading is not used for acreage or coordinates.</p>}</details>
-      </section>}
       <ViewTabs label="Crop filters" value={crop} onChange={value => { setCrop(value); setCount(12) }} items={[{ value: 'ALL', label: 'All crops' }, ...CROPS.map(value => ({ value, label: CROP_LABELS[value] }))]} />
       <div className="fi-section-heading fi-brief-heading"><h2>At a glance</h2><div className="fi-brief-actions"><span>{lastRetrieved ? `Latest source retrieval ${dateLabel(lastRetrieved, true)}` : 'Showing available publisher records'}</span>{unread.length > 0 && <button type="button" className="fi-text-button" disabled={reading} onClick={() => void readBrief()}><Check size={14} />{reading ? 'Marking read…' : 'Mark fresh alerts read'}</button>}</div></div>
       <div className={`fi-overview-grid ${crop !== 'ALL' ? 'fi-two-columns' : ''}`}>

@@ -203,7 +203,7 @@ export default function App() {
       case 'Production': return <Production {...props} />
       case 'Documents': return <Documents key={session.user.id} userId={session.user.id} data={data} refresh={refresh} />
       case 'Backup': return <Backup data={data} refresh={refresh} />
-      case 'Farm Intelligence': return <FarmIntelligence key={session.user.id} userId={session.user.id} onOpenEstate={() => navigate('Our Estate')} />
+      case 'Farm Intelligence': return <FarmIntelligence key={session.user.id} userId={session.user.id} />
       case 'Our Estate': return <OurEstateWorkspace key={session.user.id} userId={session.user.id} email={session.user.email} onExit={() => navigate('Dashboard')} onOpenMenu={() => setMoreOpen(true)} />
       default: return <Dashboard data={data} year={year} onNavigate={navigate} onStartAdvance={startAdvance} onAddExpense={() => setQuickExpenseOpen(true)} advance={{ loading: reminders.loading, error: Boolean(reminders.error), weekStart: reminders.status?.weekStart, weekStatus: reminders.status?.weekStatus }} />
     }

@@ -10,15 +10,6 @@
 .fi-context-actions { display: grid; gap: 12px; justify-items: end; font-size: 13px; line-height: 1.6; color: #e0eade; }
 .fi-light-button { display: inline-flex; align-items: center; justify-content: center; gap: 9px; min-height: 42px; border: 1px solid #ffffff40; padding: 9px 14px; border-radius: 10px; background: #ffffff12; color: #fff; font-weight: 650; }
 .fi-light-button:hover { background: #ffffff24; }
-.fi-estate-source { padding: 22px 26px; border: 1px solid #d8e5d5; border-radius: 18px; background: #f5f9f1; }
-.fi-estate-source .fi-eyebrow { display: inline-flex; align-items: center; gap: 6px; }
-.fi-estate-source .fi-section-heading { margin-bottom: 12px; }
-.fi-estate-source dl { display: flex; flex-wrap: wrap; gap: 18px 32px; margin: 0 0 12px; }
-.fi-estate-source dl > div { min-width: 0; }
-.fi-estate-source dt { font-size: 11px; color: #71816a; margin-bottom: 5px; }
-.fi-estate-source dd { margin: 0; font-size: 15px; font-weight: 650; color: #31553b; overflow-wrap: anywhere; }
-.fi-estate-source summary { cursor: pointer; font-size: 12px; color: #52714f; }
-.fi-estate-source > p { margin: 8px 0 12px; }
 .fi-section-heading, .fi-card-heading, .fi-update footer { display: flex; align-items: center; justify-content: space-between; gap: 16px; flex-wrap: wrap; }
 .fi-section-heading { margin-bottom: 16px; }
 .fi-section-heading h2 { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; margin: 4px 0 0; }
