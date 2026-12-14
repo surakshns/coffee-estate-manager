@@ -20,6 +20,20 @@ function choose(container: HTMLElement, csv: string) {
   fireEvent.change(container.querySelector('input[type=file]')!, { target: { files: [file] } })
 }
 describe('reviewed CSV imports', () => {
+  it('reviews and imports dated pay rate history without overwriting a whole year', async () => {
+    const user = userEvent.setup(), refresh = vi.fn(async () => {})
+    const { container } = render(<Backup data={data} refresh={refresh} />)
+    await user.selectOptions(screen.getByLabelText('Record type'), 'labourRates')
+    choose(container, 'effective_from,daily_rate\n2026-01-01,500\n2026-06-01,600')
+    const panel = within(await screen.findByRole('dialog', { name: 'Review import' }))
+    expect(api.upsert).not.toHaveBeenCalled()
+    await user.click(panel.getByRole('button', { name: 'Import 2 records' }))
+    expect(api.upsert).toHaveBeenCalledExactlyOnceWith([
+      { rate_year: 2026, effective_from: '2026-01-01', daily_rate: 500 },
+      { rate_year: 2026, effective_from: '2026-06-01', daily_rate: 600 },
+    ], { onConflict: 'user_id,effective_from', defaultToNull: false })
+    expect(refresh).toHaveBeenCalledOnce()
+  })
   it('previews without writing, allows cancellation and imports only after review', async () => {
     const user = userEvent.setup(), refresh = vi.fn(async () => {})
     const { container } = render(<Backup data={data} refresh={refresh} />)

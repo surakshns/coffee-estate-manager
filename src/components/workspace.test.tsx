@@ -996,6 +996,48 @@ describe('phone weekly-pay cards', () => {
 })
 
 describe('harvest and labour workflows', () => {
+  it('uses the dated rate for each payment week and carries it into later years', async () => {
+    const user = userEvent.setup(), rates = [
+      { id: 'jan', rate_year: 2026, effective_from: '2026-01-01', daily_rate: 500 },
+      { id: 'jun', rate_year: 2026, effective_from: '2026-06-01', daily_rate: 600 },
+      { id: 'next', rate_year: 2027, effective_from: '2027-03-01', daily_rate: 650 },
+    ]
+    const payload = { ...data, labourRates: rates, weeklyPayments: [] }
+    const view = render(<Labour data={payload} year={2026} refresh={refresh} initialAdvanceDate="2026-05-27" />)
+    expect(screen.getByText('₹500 per day')).toBeTruthy()
+    await user.selectOptions(screen.getByLabelText('Month'), '5')
+    await user.click(screen.getByRole('button', { name: /3 Jun/ }))
+    expect(screen.getByText('₹600 per day')).toBeTruthy()
+    await user.click(screen.getByRole('button', { name: 'Save weekly pay' }))
+    expect(api.rpc).toHaveBeenCalledWith('save_weekly_labour', expect.objectContaining({ p_week_start: '2026-06-03', p_rows: [expect.objectContaining({ daily_rate: 600 })] }))
+    view.rerender(<Labour data={payload} year={2027} refresh={refresh} />)
+    await user.selectOptions(screen.getByLabelText('Month'), '0')
+    expect(screen.getByText('₹600 per day')).toBeTruthy()
+    await user.selectOptions(screen.getByLabelText('Month'), '2')
+    expect(screen.getByText('₹650 per day')).toBeTruthy()
+  })
+  it('adds a dated pay rate, displays the previous end date and keeps saved weekly snapshots', async () => {
+    const user = userEvent.setup(), rates = [
+      { id: 'jan', rate_year: 2026, effective_from: '2026-01-01', daily_rate: 500 },
+      { id: 'jun', rate_year: 2026, effective_from: '2026-06-01', daily_rate: 600 },
+    ]
+    render(<Labour data={{ ...data, labourRates: rates, weeklyPayments: [{ ...data.weeklyPayments[0], daily_rate: 450, days_worked: 5 }] }} year={2026} refresh={refresh} initialAdvanceDate="2026-09-02" />)
+    expect(screen.getByText('₹450 per day')).toBeTruthy()
+    await user.click(screen.getByRole('button', { name: /Workers/ }))
+    await user.click(screen.getByRole('button', { name: 'Pay rate' }))
+    const panel = within(screen.getByRole('dialog', { name: 'Daily pay rate' }))
+    expect(panel.getByText('1 Jan 2026 – 31 May 2026')).toBeTruthy()
+    expect(panel.getByText('1 Jun 2026 – until next change')).toBeTruthy()
+    fireEvent.change(panel.getByLabelText('Effective from'), { target: { value: '2026-06-01' } })
+    await user.clear(panel.getByLabelText('Pay per day (₹)'))
+    await user.type(panel.getByLabelText('Pay per day (₹)'), '625')
+    await user.click(panel.getByRole('button', { name: 'Save pay rate' }))
+    expect(api.upsert).toHaveBeenCalledExactlyOnceWith({ effective_from: '2026-06-01', rate_year: 2026, daily_rate: 625 }, { onConflict: 'user_id,effective_from' })
+    expect(api.rpc).not.toHaveBeenCalled()
+    await user.click(panel.getByRole('button', { name: 'Close panel' }))
+    await user.click(screen.getByRole('button', { name: /Weekly pay/ }))
+    expect(screen.getByText('₹450 per day')).toBeTruthy()
+  })
   it('uses the selected crop year in records and supports all years', async () => {
     const user = userEvent.setup()
     render(<Production data={data} year={2026} refresh={refresh} />)

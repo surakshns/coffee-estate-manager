@@ -78,6 +78,7 @@ describe('Our Estate map', () => {
   it('rejects a loaded sibling RTC when an exact mapped Hissa is selected', async () => {
     api.record = { identity: { villageCode: '2301110012', surveyNumber: '12', surnoc: '*', hissaNumber: '9' }, owners: [] } as unknown as RtcRecord
     render(<OurEstate userId="synthetic-user" targetName="Synthetic holder" onIncludeOwnership={vi.fn()} />); await mapsReady()
+    fireEvent.click(screen.getByRole('button', { name: 'Hissa outlines' }))
     fireEvent.click(document.querySelector('path[data-estate-parcel="2301110012:hissa:12:*:1A"]')!)
     expect((screen.getByRole('button', { name: 'Mark as our estate' }) as HTMLButtonElement).disabled).toBe(true)
   })

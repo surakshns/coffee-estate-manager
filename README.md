@@ -6,7 +6,7 @@ A responsive coffee estate bookkeeping application for labour payments, expenses
 
 - Dashboard: harvest quantities, calendar-year sales, spending, recorded balance, worker loans and charts
 - Floating Coffee Estate Guide: a reusable January–December seasonal reference with your own notes and CSV backup
-- Weekly labour tracker: historical weekly payment snapshots, worker defaults, and active/inactive workers
+- Weekly labour tracker: historical payment snapshots, dated daily pay rate changes, worker defaults, and active/inactive workers
 - Configurable expense categories with monthly, annual, and per-category totals
 - Coffee benchmark futures prices with saved history, live refresh and CSV download
 - Harvest and sales records with remaining stock, crop revenue and separate calendar-year activity
@@ -36,7 +36,7 @@ A responsive coffee estate bookkeeping application for labour payments, expenses
    This creates the tables, indexes, user-creation trigger, default categories, seed functions, and Row Level Security policies.
    If you ran an earlier version and sample data reports a `record "new" has no field "worker_id"` error, run the corrective migration `supabase/migrations/202609130002_fix_reference_validation.sql` once in SQL Editor.
    If sample data then reports a duplicate `coffee_prices_user_id_source_external_id_key` error, run `supabase/migrations/202609130003_fix_manual_price_uniqueness.sql` once in SQL Editor.
-   Run later migrations in filename order as well. The Coffee Estate Guide requires both `supabase/migrations/202609140006_monthly_planner.sql` and `supabase/migrations/202609140007_evergreen_estate_guide.sql`. Weekly days worked and yearly daily pay rates require `supabase/migrations/202609140008_joint_loans_and_daily_rates.sql`.
+   Run later migrations in filename order as well. The Coffee Estate Guide requires both `supabase/migrations/202609140006_monthly_planner.sql` and `supabase/migrations/202609140007_evergreen_estate_guide.sql`. Weekly days worked and initial annual rate settings require `supabase/migrations/202609140008_joint_loans_and_daily_rates.sql`. Dated rate history additionally requires `202612150001_effective_labour_daily_rates.sql` and `202612150002_daily_rate_integrity.sql`; see [daily pay rate behaviour](docs/daily-pay-rates.md).
 4. Open **Connect** near the top of the Supabase project dashboard and copy the Project URL and **Publishable key** (`sb_publishable_...`). On an older project, the equivalent legacy value is called the **anon** key. Never put a secret/service-role key in this app.
 
 ## 2. Configure and run locally
@@ -75,7 +75,7 @@ Tests cover weekly pay, linked loan deductions, account changes, paginated data 
 
 The **Backup & import** screen exports all years for each record type. Document files are downloaded separately from Documents. CSVs preserve multiline notes and escape formula-like text for spreadsheet opening; app imports restore that text.
 
-Choose a CSV to validate and review before importing (up to 5 MB and 10,000 records). Matching worker/category names, worker-and-Wednesday payments, and yearly daily rates update existing records; the preview reports those updates. Other record types append records, so importing the same file twice creates duplicates.
+Choose a CSV to validate and review before importing (up to 5 MB and 10,000 records). Matching worker/category names, worker-and-Wednesday payments, and daily pay rates with the same effective date update existing records; the preview reports those updates. Legacy year-only rate CSVs start on 1 January; new backups retain every effective date. Other record types append records, so importing the same file twice creates duplicates.
 
 Restore workers and categories first, then worker loans, then weekly payments and expenses. Weekly imports reconcile linked loan deductions atomically and leave the imported week ready for review in Labour. Import matching worker names only when each name identifies one worker.
 

@@ -10,6 +10,22 @@ const data: EstateData = {
   expenses: [], workerLoans: [], prices: [], monthlyGuideEntries: [], production: [], sales: [], documents: []
 }
 describe('validated import plans', () => {
+  it('retains multiple rate changes per year and maps old annual backups to January 1', () => {
+    const plan = prepareImport('labourRates', [
+      { rate_year: '2026', daily_rate: '500' },
+      { effective_from: '2026-06-01', daily_rate: '600' },
+      { effective_from: '2027-03-01', rate_year: '2027', daily_rate: '650' },
+    ], data)
+    expect(plan.onConflict).toBe('user_id,effective_from')
+    expect(plan.replacements).toBe(1)
+    expect(plan.rows).toEqual([
+      { rate_year: 2026, effective_from: '2026-01-01', daily_rate: 500 },
+      { rate_year: 2026, effective_from: '2026-06-01', daily_rate: 600 },
+      { rate_year: 2027, effective_from: '2027-03-01', daily_rate: 650 },
+    ])
+    expect(() => prepareImport('labourRates', [{ effective_from: '2026-06-01', rate_year: '2027', daily_rate: '600' }], data)).toThrow('must match')
+    expect(() => prepareImport('labourRates', [{ effective_from: '2026-06-01', daily_rate: '600' }, { effective_from: '2026-06-01', daily_rate: '650' }], data)).toThrow('more than once')
+  })
   it('reports updates for existing workers, categories, wages and yearly rates', () => {
     const workers = prepareImport('workers', [{ name: ' asha ', default_weekly_amount: '1500' }, { name: 'Bala' }], data)
     expect(workers.replacements).toBe(1)

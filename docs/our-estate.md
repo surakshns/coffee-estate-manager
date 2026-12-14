@@ -1,5 +1,17 @@
 # Our Estate — 9 October 2026
 
+## Adding a survey to our estate — 15 December 2026
+
+Select a parcel, choose its **Official RTC record** and use **Mark as our estate** after that record loads. The action names the exact survey, Surnoc and Hissa. A whole-survey map outline does not automatically include its other Hissas. Accounts first choose their estate holder through the existing verified-name setup.
+
+The server authenticates the account, rate-limits a fresh official lookup and verifies the requested RTC identity. It stores only a private exact land reference, independently of replaceable background scan jobs. Explicit inclusion clears an earlier removal for that record. **Remove** and **Removed surveys → Restore** work for user-added records too. Failed saves preserve the old map; pending changes disable repeated actions and account switches abort requests.
+
+User-added records are labelled **Added by you**. Exact published Hissa outlines turn green; missing Hissa borders use approximate markers. Manual selection does not verify ownership or invent acreage. Only an independently matched holder share for the same official land reference contributes to acreage. Records with unknown shares remain visible but excluded from the measured subtotal. Automatic and manual references for the same RTC appear once. Farm Intelligence uses the same included references for location and explains this distinction, while retaining crop, block and policy details.
+
+Migration `202612140001_private_estate_holder_inclusions.sql` was already present in the existing project and its three RPC bodies were verified against the tested source. Browser writes and direct mutation RPC calls are denied; the service role performs verified account-scoped changes. `farm-estate-holdings` was deployed as **ACTIVE version 4** on 15 December 2026 with the existing authenticated-handler configuration (`verify_jwt=false`). Anonymous status/include/exclude/restore requests return 401 with `Cache-Control: no-store`. Final frontend adjustments remain local pending publication through the existing workflow.
+
+Verification on 15 December 2026: all **705 tests across 58 files** and the production build pass. All six estate/survey SQL regressions pass in a disposable PGlite/PostgreSQL database. Tests cover exact loaded RTC selection, stale records, pending/failure handling, account changes, manual unknown shares, persisted inclusion/removal, deduplication, privacy and replacement scans. No real account parcel was added during verification.
+
 ## Removing a survey from our estate — 14 December 2026
 
 Select an owned parcel and use **Remove** under **Included in our estate**. Each row names its exact survey, Surnoc and Hissa; removing one Hissa does not remove its siblings. The bottom holder card also has **Manage included surveys**, including matches without map outlines. **Removed surveys** provides a **Restore** action.
@@ -46,7 +58,7 @@ The activated functions are:
 
 | Function | Verified deployment |
 | --- | --- |
-| `farm-estate-holdings` | ACTIVE, version 3 (14 December update) |
+| `farm-estate-holdings` | ACTIVE, version 4 (15 December inclusion update) |
 | `farm-rtc-lookup` | ACTIVE, version 4 |
 | `farm-intelligence-sync` | ACTIVE, version 5 |
 
