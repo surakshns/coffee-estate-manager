@@ -1,3 +1,4 @@
+import { cropStock } from '../lib/cropRecords'
 import { useMemo, useState } from 'react'
 import { Bar, BarChart, CartesianGrid, Line, LineChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts'
 import { money, productionMetrics } from '../lib/calculations'
@@ -13,7 +14,7 @@ import { LoanTrendCharts } from './LoanTrendCharts'
 import type { AdvanceWeekStatus } from '../lib/advanceReminders'
 
 type DashboardPage = 'Labour' | 'Expenses' | 'Production' | 'Rainfall'
-const quantity = (value: number) => value.toLocaleString('en-IN', { maximumFractionDigits: 1 })
+const quantity = (value: number) => value.toLocaleString('en-IN', { maximumFractionDigits: 3 })
 const compactMoney = (value: number) => new Intl.NumberFormat('en-IN', { style: 'currency', currency: 'INR', notation: 'compact', maximumFractionDigits: 1 }).format(value)
 const expenseColors = ['#d1a24d', '#6f8f63', '#c37947', '#7895a4', '#a77b9b']
 
@@ -37,9 +38,7 @@ export function Dashboard({ data, year, onNavigate, onStartAdvance, onAddExpense
   const harvest = useMemo(() => productionMetrics(data.production, data.sales, data.expenses, data.weeklyPayments, year), [data.production, data.sales, data.expenses, data.weeklyPayments, year])
   const activity = useMemo(() => dashboardActivity(data, year), [data, year])
   const hasSpending = Boolean(activity.spending)
-  const remaining = Math.max(0, harvest.bagsProduced - harvest.bagsSold)
-  const oversold = harvest.bagsSold > harvest.bagsProduced
-  const percentSold = harvest.bagsProduced ? Math.min(100, Math.round(harvest.bagsSold / harvest.bagsProduced * 100)) : 0
+  const stock = useMemo(() => cropStock(data.production, data.sales, year), [data.production, data.sales, year])
   const mostSpent = activity.monthly.reduce((highest, month) => month.spending > highest.spending ? month : highest)
   const monthsWithSpending = activity.monthly.filter((month) => month.spending > 0).length
   const averageSpending = monthsWithSpending ? activity.spending / monthsWithSpending : 0
@@ -96,8 +95,7 @@ export function Dashboard({ data, year, onNavigate, onStartAdvance, onAddExpense
   const insightCards = [
     latestSpendingMonth ? { label: 'Latest recorded month', value: money(latestSpendingMonth.spending), detail: averageSpending ? `${latestSpendingMonth.month} is ${money(Math.abs(spendingVsAverage))} ${spendingVsAverage >= 0 ? 'above' : 'below'} the average of months with recorded spending. A current month may be incomplete.` : `${latestSpendingMonth.month} has recorded spending.` } : null,
     activity.categories[0] ? { label: 'Largest cost head', value: activity.categories[0].name, detail: `${money(activity.categories[0].amount)} recorded in ${year}.` } : null,
-    harvest.bagsProduced ? { label: oversold ? 'Harvest records to review' : 'Recorded stock remaining', value: `${quantity(Math.abs(harvest.remainingBags))} bags`, detail: oversold ? 'Recorded sales exceed recorded production. Check the harvest year and quantities.' : `${quantity(harvest.bagsSold)} bags sold from the ${year} crop.` } : null,
-    harvest.bagsSold ? { label: 'Average sale price', value: money(harvest.averageSellingPrice), detail: `Per bag sold from the ${year} crop, across all sale dates.` } : null,
+    ...stock.filter(item => item.remainingKg !== null).map(item => ({ label: item.remainingKg! < 0 ? `${item.label} · check stock` : `${item.label} · stock`, value: `${quantity(Math.abs(item.remainingKg!))} kg`, detail: item.remainingKg! < 0 ? 'Sales exceed the recorded harvest for this product. Check the year and quantities.' : 'Recorded harvest less sales for the same crop, variety and form.' })),
     harvest.labour ? { label: 'Take-home vs loans', value: money(takeHomeYear), detail: `${money(loanDeductions)} went to loan deductions from wages.` } : null
   ].filter(Boolean) as { label: string; value: string; detail: string }[]
 
@@ -124,7 +122,7 @@ export function Dashboard({ data, year, onNavigate, onStartAdvance, onAddExpense
 
     <ViewTabs<'overview' | 'team'> label="Dashboard views" value={dashboardView} onChange={setDashboardView} items={[{ value: 'overview', label: 'Overview' }, { value: 'team', label: 'Workers & loans' }]} />
     {dashboardView === 'overview' && <section aria-label={`${year} estate summary`} className="dashboard-summary">
-      <SummaryTile label="Harvest" value={quantity(harvest.bagsProduced)} unit="bags" detail={`${quantity(harvest.weightKg)} kg · ${year} crop`} icon="harvest" />
+      <SummaryTile label="Harvest" value={quantity(harvest.weightKg)} unit="kg" detail={`All recorded crops · ${year} harvest`} icon="harvest" />
       <SummaryTile label="Recorded sales" value={money(activity.sales)} detail={`Sales dated in ${year}`} icon="sales" />
       <SummaryTile label="Total spending" value={money(activity.spending)} detail="Labour + estate expenses" icon="spending" />
       <SummaryTile label="Recorded balance" value={money(activity.balance)} detail="Sales minus spending" icon="balance" emphasis={activity.balance >= 0 ? 'positive' : 'negative'} />
@@ -245,14 +243,9 @@ export function Dashboard({ data, year, onNavigate, onStartAdvance, onAddExpense
       </article>
 
       <article className="dashboard-panel dashboard-harvest-panel">
-        <div className="dashboard-harvest-intro"><p className="dashboard-eyebrow">From the field</p><h2>Your {year} harvest</h2><p className="dashboard-description">Track how much of this crop has been sold.</p>{onNavigate && <button className="dashboard-text-action" onClick={() => onNavigate('Production')}>Manage harvest & sales <span aria-hidden="true">↗</span></button>}</div>
+        <div className="dashboard-harvest-intro"><p className="dashboard-eyebrow">From the field</p><h2>Your {year} harvest</h2><p className="dashboard-description">Track harvest, stock and sales separately for each crop, coffee variety and form.</p>{onNavigate && <button className="dashboard-text-action" onClick={() => onNavigate('Production')}>Manage harvest & sales <span aria-hidden="true">↗</span></button>}</div>
         <div className="dashboard-harvest-body">
-          {harvest.bagsProduced > 0 ? <>
-            <div className="dashboard-harvest-label"><p><strong>{quantity(harvest.bagsSold)}</strong> of {quantity(harvest.bagsProduced)} bags sold</p><span>{oversold ? 'Check records' : `${percentSold}%`}</span></div>
-            <div className="dashboard-harvest-progress" role="progressbar" aria-label={`${year} harvest sold`} aria-valuemin={0} aria-valuemax={harvest.bagsProduced} aria-valuenow={Math.min(harvest.bagsSold, harvest.bagsProduced)} aria-valuetext={`${quantity(harvest.bagsSold)} of ${quantity(harvest.bagsProduced)} bags sold${oversold ? '; sales exceed recorded harvest' : ''}`}><span style={{ width: `${percentSold}%` }} /></div>
-            <div className="dashboard-harvest-figures"><div><span>{oversold ? 'Above recorded harvest' : 'Bags remaining'}</span><strong>{quantity(oversold ? harvest.bagsSold - harvest.bagsProduced : remaining)}</strong></div><div><span>Average sale price / bag</span><strong>{harvest.bagsSold ? money(harvest.averageSellingPrice) : '—'}</strong></div><div><span>Sales from this harvest</span><strong>{money(harvest.revenue)}</strong></div></div>
-            {oversold && <p className="dashboard-record-warning">Sales exceed the recorded harvest. Check the production and sales entries for {year}.</p>}
-          </> : <div className="dashboard-harvest-empty"><span aria-hidden="true" className="dashboard-empty-symbol">♧</span><div><h3>{harvest.bagsSold > 0 ? 'Add the harvest behind your sales' : 'Ready for this year’s harvest'}</h3><p>{harvest.bagsSold > 0 ? `${quantity(harvest.bagsSold)} bags sold from this crop. Add production to calculate what remains.` : 'Add bags produced to follow your progress from harvest to sale.'}</p></div></div>}
+          {stock.length ? stock.map(item => <div key={item.key} className="dashboard-harvest-figures"><div><span>{item.label}</span><strong>{item.producedKg === null ? 'Weight not recorded' : `${quantity(item.producedKg)} kg harvested`}</strong></div><div><span>{item.remainingKg !== null && item.remainingKg < 0 ? 'Stock shortfall' : 'Remaining'}</span><strong>{item.remainingKg === null ? 'Missing bag weights' : `${quantity(Math.abs(item.remainingKg))} kg`}</strong></div><div><span>Sales from this harvest</span><strong>{money(item.revenue)}</strong></div></div>) : <div className="dashboard-harvest-empty"><span aria-hidden="true" className="dashboard-empty-symbol">♧</span><div><h3>Ready for this year’s harvest</h3><p>Add coffee, pepper or arecanut harvest and sales to track each product.</p></div></div>}
           <p className="dashboard-footnote">Only the {year} production crop, including its sales in other years. This can differ from calendar-year sales above.</p>
         </div>
       </article></>}

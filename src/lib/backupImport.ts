@@ -1,4 +1,5 @@
-import type { Dataset, EstateData } from './types'
+import { cropPayload, type CropDraft } from './cropRecords'
+import type { CropQuantityUnit, Dataset, EstateData, HarvestCrop } from './types'
 import { rateEffectiveFrom, validRateDate } from './labourRates'
 
 export type ImportPlan = { table: string; rows: Record<string, unknown>[]; onConflict?: string; rpc?: 'import_weekly_payments'; replacements: number }
@@ -93,8 +94,20 @@ export function prepareImport(dataset: Dataset, rows: Row[], data: EstateData): 
       if (title.length > 140 || notes.length > 2000) return fail('Guide titles allow 140 characters and notes allow 2,000.')
       return { month_number, title, notes }
     }
-    if (dataset === 'production') return { production_year: number('production_year', 2000, 2200, undefined, true), bags_produced: number('bags_produced'), bag_weight_kg: number('bag_weight_kg', 0.01), notes: row.notes || null }
-    if (dataset === 'sales') return { production_year: number('production_year', 2000, 2200, undefined, true), sale_date: date('sale_date'), bags_sold: number('bags_sold', 0.01), selling_price_per_bag: number('selling_price_per_bag', 0.01), buyer: row.buyer ?? '' }
+    if (dataset === 'production' || dataset === 'sales') {
+      const sale = dataset === 'sales', modern = Boolean(row.quantity?.trim())
+      const unit = (value: string | undefined, fallback: string) => ({ bags: 'bag', tonnes: 'tonne', tons: 'tonne', ton: 'tonne' }[value?.trim().toLowerCase() ?? ''] ?? value?.trim().toLowerCase() ?? fallback) as CropQuantityUnit
+      const draft: CropDraft = {
+        production_year: text('production_year'), crop: (row.crop?.trim().toUpperCase() || 'COFFEE') as HarvestCrop,
+        coffee_variety: row.coffee_variety?.trim().toUpperCase() || '', coffee_form: row.coffee_form?.trim().toUpperCase() || '',
+        quantity: modern ? text('quantity') : text(sale ? 'bags_sold' : 'bags_produced'),
+        quantity_unit: unit(row.quantity_unit || undefined, 'bag'), bag_weight_kg: row.bag_weight_kg?.trim() || '',
+        unit_price: sale ? modern ? text('unit_price') : text('selling_price_per_bag') : '',
+        price_unit: unit(row.price_unit || undefined, 'bag'), harvest_date: row.harvest_date?.trim() || '',
+        sale_date: sale ? date('sale_date') : '', buyer: row.buyer ?? '', notes: row.notes ?? '',
+      }
+      try { return cropPayload(draft, sale, true) } catch (cause) { return fail(cause instanceof Error ? cause.message : 'Invalid crop record.') }
+    }
     return fail('This record type cannot be imported from CSV.')
   })
   const table: Partial<Record<Dataset, string>> = { workers: 'workers', categories: 'expense_categories', weeklyPayments: 'weekly_payments', workerLoans: 'worker_loans', labourRates: 'labour_daily_rates', expenses: 'expenses', prices: 'coffee_prices', monthlyGuideEntries: 'monthly_tasks', production: 'production_records', sales: 'sales' }

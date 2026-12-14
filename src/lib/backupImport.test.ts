@@ -10,6 +10,24 @@ const data: EstateData = {
   expenses: [], workerLoans: [], prices: [], monthlyGuideEntries: [], production: [], sales: [], documents: []
 }
 describe('validated import plans', () => {
+  it('restores coffee details, weight-based crops and prices without losing units', () => {
+    const harvests = prepareImport('production', [
+      { production_year: '2026', crop: 'COFFEE', coffee_variety: 'ARABICA', coffee_form: 'PARCHMENT', quantity: '12.5', quantity_unit: 'bag', bag_weight_kg: '60', harvest_date: '2026-12-01' },
+      { production_year: '2026', crop: 'PEPPER', quantity: '1.125', quantity_unit: 'tonne' },
+      { production_year: '2026', crop: 'ARECANUT', quantity: '123.456', quantity_unit: 'kg' },
+    ], data)
+    expect(harvests.rows[0]).toMatchObject({ coffee_variety: 'ARABICA', coffee_form: 'PARCHMENT', quantity: 12.5, bag_weight_kg: 60 })
+    expect(harvests.rows[1]).toMatchObject({ crop: 'PEPPER', quantity: 1.125, quantity_unit: 'tonne', bags_produced: null })
+    const sales = prepareImport('sales', [{ production_year: '2026', crop: 'PEPPER', quantity: '1.25', quantity_unit: 'tonne', unit_price: '700', price_unit: 'kg', sale_date: '2026-12-01', buyer: 'Buyer', total_amount: '1' }], data)
+    expect(sales.rows[0]).toMatchObject({ quantity: 1.25, quantity_unit: 'tonne', unit_price: 700, price_unit: 'kg' })
+    expect(sales.rows[0]).not.toHaveProperty('total_amount')
+    expect(() => prepareImport('sales', [{ production_year: '2026', crop: 'ARECANUT', quantity: '1', quantity_unit: 'bag', unit_price: '700', price_unit: 'kg', sale_date: '2026-12-01' }], data)).toThrow('quantity unit')
+    expect(() => prepareImport('production', [{ production_year: '2026', crop: 'PEPPER', quantity: 'NaN', quantity_unit: 'kg' }], data)).toThrow('quantity')
+  })
+  it('keeps old bag-only CSVs unclassified and preserves their exact price', () => {
+    expect(prepareImport('production', [{ production_year: '2026', bags_produced: '12.5', bag_weight_kg: '50' }], data).rows[0]).toMatchObject({ crop: 'COFFEE', coffee_variety: null, coffee_form: null, quantity: 12.5, quantity_unit: 'bag', harvest_date: null })
+    expect(prepareImport('sales', [{ production_year: '2026', sale_date: '2026-12-01', bags_sold: '5', selling_price_per_bag: '2500', buyer: '' }], data).rows[0]).toMatchObject({ quantity: 5, unit_price: 2500, quantity_unit: 'bag', price_unit: 'bag', coffee_variety: null, coffee_form: null, bag_weight_kg: null })
+  })
   it('retains multiple rate changes per year and maps old annual backups to January 1', () => {
     const plan = prepareImport('labourRates', [
       { rate_year: '2026', daily_rate: '500' },

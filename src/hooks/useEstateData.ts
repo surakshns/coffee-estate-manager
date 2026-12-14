@@ -12,8 +12,8 @@ const tables = [
   ['expenses', 'id,expense_date,category_id,description,amount,expense_categories(name)', 'expense_date', false],
   ['coffee_prices', 'id,price_date,coffee_type,grade,source,price_per_kg', 'price_date', false],
   ['monthly_tasks', 'id,month_number,title,notes,created_at,updated_at', 'month_number', true],
-  ['production_records', 'id,production_year,bags_produced,bag_weight_kg,notes', 'production_year', false],
-  ['sales', 'id,sale_date,production_year,bags_sold,selling_price_per_bag,buyer', 'sale_date', false],
+  ['production_records', 'id,production_year,harvest_date,crop,coffee_variety,coffee_form,quantity,quantity_unit,bags_produced,bag_weight_kg,notes', 'production_year', false],
+  ['sales', 'id,sale_date,production_year,crop,coffee_variety,coffee_form,quantity,quantity_unit,unit_price,price_unit,bag_weight_kg,total_amount,bags_sold,selling_price_per_bag,buyer,notes', 'sale_date', false],
   ['property_documents', 'id,title,document_date,category,notes,file_path,file_name,file_type,file_size,created_at,encryption_version,encrypted_metadata', 'created_at', false],
 ] as const
 

@@ -1,0 +1,85 @@
+// @vitest-environment jsdom
+import { cleanup, fireEvent, render, screen, within } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { Production } from './Production'
+import type { EstateData } from '../lib/types'
+
+const api = vi.hoisted(() => ({ insert: vi.fn(), update: vi.fn(), eq: vi.fn(), from: vi.fn() }))
+vi.mock('../lib/supabase', () => ({ supabase: { from: api.from } }))
+const empty: EstateData = { workers: [], weeklyPayments: [], workerLoans: [], labourRates: [], categories: [], expenses: [], prices: [], monthlyGuideEntries: [], production: [], sales: [], documents: [] }
+beforeEach(() => {
+  vi.clearAllMocks(); api.insert.mockResolvedValue({ error: null }); api.eq.mockResolvedValue({ error: null }); api.update.mockReturnValue({ eq: api.eq })
+  api.from.mockReturnValue({ insert: api.insert, update: api.update })
+  Object.defineProperty(HTMLDialogElement.prototype, 'showModal', { configurable: true, value() { this.setAttribute('open', '') } })
+  Object.defineProperty(HTMLDialogElement.prototype, 'close', { configurable: true, value() { this.removeAttribute('open') } })
+})
+afterEach(cleanup)
+describe('multi-crop harvest and sales', () => {
+  it.each([['ROBUSTA', 'CHERRY'], ['ROBUSTA', 'PARCHMENT'], ['ARABICA', 'CHERRY'], ['ARABICA', 'PARCHMENT']])('records %s %s bags with their actual weight', async (variety, form) => {
+    const user = userEvent.setup(), refresh = vi.fn(async () => {})
+    render(<Production data={empty} year={2026} refresh={refresh} />)
+    await user.click(screen.getAllByRole('button', { name: 'Add harvest' })[0])
+    await user.selectOptions(screen.getByLabelText('Coffee variety'), variety)
+    await user.selectOptions(screen.getByLabelText('Coffee form'), form)
+    await user.type(screen.getByLabelText('Bags produced'), '12.5')
+    await user.clear(screen.getByLabelText('Bag weight (kg)')); await user.type(screen.getByLabelText('Bag weight (kg)'), '60')
+    await user.click(screen.getByRole('button', { name: 'Save harvest' }))
+    expect(api.from).toHaveBeenCalledWith('production_records')
+    expect(api.insert).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ crop: 'COFFEE', coffee_variety: variety, coffee_form: form, quantity: 12.5, quantity_unit: 'bag', bag_weight_kg: 60, production_year: 2026 }))
+    expect(refresh).toHaveBeenCalledOnce()
+  })
+  it('records pepper harvest in fractional tonnes without coffee fields', async () => {
+    const user = userEvent.setup(); render(<Production data={empty} year={2026} refresh={async () => {}} />)
+    await user.click(screen.getAllByRole('button', { name: 'Add harvest' })[0])
+    await user.selectOptions(screen.getByLabelText('Crop'), 'PEPPER')
+    expect(screen.queryByLabelText('Coffee variety')).toBeNull()
+    await user.selectOptions(screen.getByLabelText('Quantity unit'), 'tonne')
+    await user.type(screen.getByLabelText('Quantity harvested'), '1.125')
+    await user.click(screen.getByRole('button', { name: 'Save harvest' }))
+    expect(api.insert).toHaveBeenCalledWith(expect.objectContaining({ crop: 'PEPPER', quantity: 1.125, quantity_unit: 'tonne', bags_produced: null, bag_weight_kg: null, coffee_variety: null, coffee_form: null }))
+  })
+  it('prices pepper sold in tonnes at a kg rate and retains buyer, dates and notes', async () => {
+    const user = userEvent.setup(); render(<Production data={empty} year={2026} refresh={async () => {}} />)
+    await user.click(screen.getByRole('button', { name: 'Sales' })); await user.click(screen.getAllByRole('button', { name: 'Add sale' })[0])
+    await user.selectOptions(screen.getByLabelText('Crop'), 'PEPPER')
+    await user.selectOptions(screen.getByLabelText('Quantity unit'), 'tonne')
+    await user.type(screen.getByLabelText('Quantity sold'), '1.25')
+    await user.type(screen.getByLabelText('Buyer'), 'Pepper buyer')
+    await user.type(screen.getByLabelText('Price per kg (₹)'), '700')
+    fireEvent.change(screen.getByLabelText('Sale date'), { target: { value: '2026-12-12' } })
+    await user.type(screen.getByLabelText(/Notes/), 'Dry lot')
+    expect(screen.getByText('Sale total').parentElement?.textContent).toContain('₹8,75,000')
+    await user.click(screen.getByRole('button', { name: 'Save sale' }))
+    expect(api.insert).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ crop: 'PEPPER', quantity: 1.25, quantity_unit: 'tonne', unit_price: 700, price_unit: 'kg', buyer: 'Pepper buyer', sale_date: '2026-12-12', notes: 'Dry lot', bags_sold: null, selling_price_per_bag: null }))
+  })
+  it('records arecanut kg and coffee bag sales at a kg price', async () => {
+    const user = userEvent.setup(); render(<Production data={empty} year={2026} refresh={async () => {}} />)
+    await user.click(screen.getByRole('button', { name: 'Sales' })); await user.click(screen.getAllByRole('button', { name: 'Add sale' })[0])
+    await user.selectOptions(screen.getByLabelText('Crop'), 'ARECANUT')
+    await user.type(screen.getByLabelText('Quantity sold'), '123.456')
+    await user.type(screen.getByLabelText('Buyer'), 'Arecanut buyer'); await user.type(screen.getByLabelText('Price per kg (₹)'), '350.25')
+    expect(screen.getByText('Sale total').parentElement?.textContent).toContain('₹43,240.46')
+    await user.click(screen.getByRole('button', { name: 'Save sale' }))
+    expect(api.insert).toHaveBeenLastCalledWith(expect.objectContaining({ crop: 'ARECANUT', quantity: 123.456, quantity_unit: 'kg', unit_price: 350.25, price_unit: 'kg' }))
+    await user.click(screen.getAllByRole('button', { name: 'Add sale' })[0])
+    await user.selectOptions(screen.getByLabelText('Coffee variety'), 'ARABICA'); await user.selectOptions(screen.getByLabelText('Coffee form'), 'PARCHMENT')
+    await user.type(screen.getByLabelText('Bags sold'), '4'); await user.selectOptions(screen.getByLabelText('Price unit'), 'kg')
+    await user.type(screen.getByLabelText('Buyer'), 'Coffee buyer'); await user.type(screen.getByLabelText('Price per kg (₹)'), '200')
+    expect(screen.getByText('Sale total').parentElement?.textContent).toContain('₹40,000')
+    await user.click(screen.getByRole('button', { name: 'Save sale' }))
+    expect(api.insert).toHaveBeenLastCalledWith(expect.objectContaining({ crop: 'COFFEE', coffee_variety: 'ARABICA', coffee_form: 'PARCHMENT', quantity: 4, quantity_unit: 'bag', bag_weight_kg: 50, unit_price: 200, price_unit: 'kg', selling_price_per_bag: null }))
+  })
+  it('reopens legacy sales without assigning coffee classifications or sale bag weights', async () => {
+    const data = { ...empty, sales: [{ id: 'legacy', production_year: 2026, sale_date: '2026-05-01', buyer: 'Old buyer', bags_sold: 2, selling_price_per_bag: 3000 }] }
+    const user = userEvent.setup(); render(<Production data={data} year={2026} refresh={async () => {}} />)
+    await user.click(screen.getByRole('button', { name: 'Sales' }))
+    await user.click(screen.getByRole('button', { name: 'Edit sale to Old buyer' }))
+    expect((screen.getByLabelText('Coffee variety') as HTMLSelectElement).value).toBe('')
+    expect((screen.getByLabelText('Bag weight (kg)') as HTMLInputElement).value).toBe('')
+    expect(within(screen.getByRole('dialog')).getByText('Sale total').parentElement?.textContent).toContain('₹6,000')
+    await user.click(screen.getByRole('button', { name: 'Save sale' }))
+    expect(api.update).toHaveBeenCalledWith(expect.objectContaining({ quantity: 2, unit_price: 3000, price_unit: 'bag', bag_weight_kg: null, coffee_variety: null, coffee_form: null }))
+    expect(api.eq).toHaveBeenCalledWith('id', 'legacy')
+  })
+})

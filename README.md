@@ -9,7 +9,7 @@ A responsive coffee estate bookkeeping application for labour payments, expenses
 - Weekly labour tracker: historical payment snapshots, dated daily pay rate changes, worker defaults, and active/inactive workers
 - Configurable expense categories with monthly, annual, and per-category totals
 - Coffee benchmark futures prices with saved history, live refresh and CSV download
-- Harvest and sales records with remaining stock, crop revenue and separate calendar-year activity
+- Harvest and sales for Robusta/Arabica cherry or parchment in bags, pepper in kg/tonnes and arecanut in kg, with unit prices, product stock and crop/calendar-year revenue
 - CSV backups with multiline notes, validation and review before import
 - Email/password sign-in, password changes, and email password recovery via Supabase Auth
 - Supabase Row Level Security policies so each account can only access its own records
@@ -70,6 +70,10 @@ npm run build
 ```
 
 Tests cover weekly pay, linked loan deductions, account changes, paginated data loading, financial periods, CSV imports, documents, reminders, public offline caching and request validation. Deployment runs the tests before building. SQL regression checks in `supabase/tests` are intended for a local/test database with all migrations applied.
+
+## Harvest and sales details
+
+Choose coffee variety and form, bags and bag weight; record pepper in kg or tonnes and arecanut in kg. Sales retain the price unit, buyer, date and calculated total. Stock stays separate by product. Existing bag-only records keep their quantities and prices without inferred classifications. See [harvest and sales behaviour, migration and verification](docs/harvest-and-sales.md). The multi-crop forms require migration `202612150003_multi_crop_harvest_sales.sql` after earlier migrations.
 
 ## CSV backup and import
 

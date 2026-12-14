@@ -69,20 +69,38 @@ export interface MonthlyGuideEntry {
   updated_at?: string
 }
 
-export interface ProductionRecord {
+export type HarvestCrop = 'COFFEE' | 'PEPPER' | 'ARECANUT'
+export type CoffeeVariety = 'ROBUSTA' | 'ARABICA'
+export type CoffeeForm = 'CHERRY' | 'PARCHMENT'
+export type CropQuantityUnit = 'bag' | 'kg' | 'tonne'
+export interface CropRecordDetails {
+  crop?: HarvestCrop
+  coffee_variety?: CoffeeVariety | null
+  coffee_form?: CoffeeForm | null
+  quantity?: number | null
+  quantity_unit?: CropQuantityUnit
+}
+
+export interface ProductionRecord extends CropRecordDetails {
   id: Id
   production_year: number
-  bags_produced: number
-  bag_weight_kg: number
+  bags_produced: number | null
+  bag_weight_kg: number | null
+  harvest_date?: string | null
   notes: string | null
 }
 
-export interface Sale {
+export interface Sale extends CropRecordDetails {
   id: Id
   sale_date: string
   production_year: number
-  bags_sold: number
-  selling_price_per_bag: number
+  bags_sold: number | null
+  selling_price_per_bag: number | null
+  bag_weight_kg?: number | null
+  unit_price?: number | null
+  price_unit?: CropQuantityUnit
+  total_amount?: number
+  notes?: string | null
   buyer: string
 }
 

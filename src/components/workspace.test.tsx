@@ -1054,6 +1054,8 @@ describe('harvest and labour workflows', () => {
     render(<Production data={data} year={2026} refresh={refresh} />)
     await user.click(screen.getByRole('button', { name: 'Sales' }))
     await user.click(screen.getByRole('button', { name: 'Add sale' }))
+    await user.selectOptions(screen.getByLabelText('Coffee variety'), 'ROBUSTA')
+    await user.selectOptions(screen.getByLabelText('Coffee form'), 'CHERRY')
     await user.type(screen.getByLabelText('Buyer'), 'Local buyer')
     await user.type(screen.getByLabelText('Bags sold'), '5')
     await user.type(screen.getByLabelText('Price per bag (₹)'), '3000')

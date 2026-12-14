@@ -1,3 +1,4 @@
+import { cropOf, cropQuantity, cropWeightKg, saleAmount, unitOf } from './cropRecords'
 import type { Expense, ProductionRecord, Sale, WeeklyPayment, Worker } from './types'
 
 const value = (number: number | string | null | undefined) => Number(number ?? 0)
@@ -64,24 +65,25 @@ export function expensesByCategory(expenses: Expense[], year: number) {
 }
 
 export function salesRevenue(sales: Sale[], year: number) {
-  return sales.filter((sale) => sale.production_year === year).reduce((total, sale) => total + value(sale.bags_sold) * value(sale.selling_price_per_bag), 0)
+  return sales.filter((sale) => sale.production_year === year).reduce((total, sale) => total + Math.round(saleAmount(sale) * 100), 0) / 100
 }
 
 export function productionMetrics(production: ProductionRecord[], sales: Sale[], expenses: Expense[], payments: WeeklyPayment[], year: number) {
   const yearProduction = production.filter((item) => item.production_year === year)
-  const bagsProduced = yearProduction.reduce((total, item) => total + Math.round(value(item.bags_produced) * 100), 0) / 100
-  const weightKg = yearProduction.reduce((total, item) => total + value(item.bags_produced) * value(item.bag_weight_kg), 0)
+  const bagsProduced = yearProduction.filter(item => cropOf(item) === 'COFFEE' && unitOf(item) === 'bag').reduce((total, item) => total + Math.round(cropQuantity(item) * 100), 0) / 100
+  const weightKg = yearProduction.reduce((total, item) => total + (cropWeightKg(item) ?? 0), 0)
   const yearSales = sales.filter((sale) => sale.production_year === year)
-  const bagsSold = yearSales.reduce((total, sale) => total + Math.round(value(sale.bags_sold) * 100), 0) / 100
+  const coffeeSales = yearSales.filter(item => cropOf(item) === 'COFFEE' && unitOf(item) === 'bag')
+  const bagsSold = coffeeSales.reduce((total, sale) => total + Math.round(cropQuantity(sale) * 100), 0) / 100
   const revenue = salesRevenue(sales, year)
   const labour = yearlyLabourTotal(payments, year)
   const otherExpenses = yearlyExpenseTotal(expenses, year)
   const totalExpenses = labour + otherExpenses
-  const calendarRevenue = sales.filter(sale => sale.sale_date.startsWith(`${year}-`)).reduce((total, sale) => total + value(sale.bags_sold) * value(sale.selling_price_per_bag), 0)
+  const calendarRevenue = sales.filter(sale => sale.sale_date.startsWith(`${year}-`)).reduce((total, sale) => total + Math.round(saleAmount(sale) * 100), 0) / 100
   return {
     bagsProduced, weightKg, bagsSold, revenue, labour, otherExpenses, totalExpenses,
     remainingBags: Math.round((bagsProduced - bagsSold) * 100) / 100,
     calendarRevenue, recordedBalance: calendarRevenue - totalExpenses,
-    averageSellingPrice: bagsSold ? revenue / bagsSold : 0,
+    averageSellingPrice: bagsSold ? coffeeSales.reduce((total, sale) => total + saleAmount(sale), 0) / bagsSold : 0,
   }
 }

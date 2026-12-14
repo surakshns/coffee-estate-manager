@@ -1,3 +1,4 @@
+import { saleAmount } from './cropRecords'
 import type { EstateData } from './types'
 
 const monthFormatter = new Intl.DateTimeFormat('en-IN', { month: 'short' })
@@ -9,7 +10,7 @@ export function dashboardActivity(data: EstateData, year: number) {
   const expenseGroups = new Map<string, { id: string; name: string; amount: number }>()
   for (const sale of data.sales) {
     const month = monthFor(sale.sale_date)
-    if (month) month.sales += Math.round(Number(sale.bags_sold) * Number(sale.selling_price_per_bag) * 100)
+    if (month) month.sales += Math.round(saleAmount(sale) * 100)
   }
   for (const payment of data.weeklyPayments) {
     const month = monthFor(payment.week_start)
