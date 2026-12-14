@@ -5,6 +5,38 @@ const identity={villageCode:'2301110038',surveyNumber:'72',surnoc:'*',hissaNumbe
 const match={identity,matchedAcres:1.25,landCode:'synthetic-land',lastCheckedAt:'2026-10-07T03:00:00Z'}
 const status={holderName:'Synthetic holder',configuredAt:'2026-10-07T02:00:00Z',matches:[match],surveysTotal:518,surveysChecked:4,recordsChecked:8,pending:600,unavailable:0,lastCheckedAt:match.lastCheckedAt}
 describe('private holder status client',()=>{
+  it('retains and whitelists durable removed identities when no matching job remains', async () => {
+    const invoke = vi.fn().mockResolvedValue({ data: { ...status, matches: [], excludedMatches: [], excludedIdentities: [{ ...identity, userId: 'foreign', ownerName: 'discard' }] }, error: null })
+    expect(await loadEstateHolderStatus(new AbortController().signal, undefined, invoke)).toEqual({ ...status, matches: [], excludedMatches: [], excludedIdentities: [identity] })
+  })
+  it('rejects malformed durable removed identities', async () => {
+    for (const excludedIdentities of [null, {}, [null], ['invalid'], [{ ...identity, villageCode: 'foreign' }], [{ ...identity, surnoc: '' }], [{ ...identity, surveyNumber: 72 }], [{ ...identity, hissaNumber: '<script>' }], Array(10001).fill(identity)]) {
+      const invoke = vi.fn().mockResolvedValue({ data: { ...status, excludedIdentities }, error: null })
+      await expect(loadEstateHolderStatus(new AbortController().signal, undefined, invoke)).rejects.toThrow('could not be verified')
+    }
+  })
+  it('sends exact exclusion and restore requests and whitelists removed references for undo', async () => {
+    const signal = new AbortController().signal
+    const data = { ...status, matches: [], excludedMatches: [{ ...match, ownerName: 'Discard private extra field', identity: { ...identity, userId: 'foreign' } }] }
+    for (const mode of ['exclude', 'restore'] as const) {
+      const invoke = vi.fn().mockResolvedValue({ data, error: null })
+      expect(await loadEstateHolderStatus(signal, { mode, identity: { ...identity, villageCode: '2301110038' } }, invoke))
+        .toEqual({ ...status, matches: [], excludedMatches: [match] })
+      expect(invoke).toHaveBeenCalledWith({ mode, identity }, signal)
+    }
+  })
+  it('rejects malformed removed references as strictly as active matches', async () => {
+    for (const excludedMatches of [null, 'invalid', [{ ...match, matchedAcres: -1 }], [{ ...match, identity: { ...identity, villageCode: 'foreign' } }], [{ ...match, lastCheckedAt: 'invalid' }], Array(10001).fill(match)]) {
+      const invoke = vi.fn().mockResolvedValue({ data: { ...status, excludedMatches }, error: null })
+      await expect(loadEstateHolderStatus(new AbortController().signal, undefined, invoke)).rejects.toThrow('could not be verified')
+    }
+  })
+  it('reports removal and restore failures without exposing raw server messages', async () => {
+    for (const mode of ['exclude', 'restore'] as const) {
+      const invoke = vi.fn().mockResolvedValue({ data: null, error: new Error('secret-owner-details') })
+      await expect(loadEstateHolderStatus(new AbortController().signal, { mode, identity: { ...identity, villageCode: '2301110038' } }, invoke)).rejects.toThrow('survey could not be updated')
+    }
+  })
   it('preserves only validated account-private recorded aliases', async () => {
     const data = { ...status, holderAliases: ['Synthetic full recorded name'] }
     expect(await loadEstateHolderStatus(new AbortController().signal, undefined, vi.fn().mockResolvedValue({ data, error: null }))).toEqual(data)

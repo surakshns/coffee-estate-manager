@@ -22,15 +22,61 @@ const job = (id = 1, kind: EstateHolderJob['kind'] = 'record'): EstateHolderJob 
 function setup() {
   const authenticate = vi.fn().mockResolvedValue('verified-user-id'), claimUserLookup = vi.fn().mockResolvedValue(true)
   const getStatus = vi.fn().mockResolvedValue(status), setProfile = vi.fn().mockResolvedValue(undefined)
+  const setMatchExcluded = vi.fn().mockResolvedValue(true)
   const claimJob = vi.fn().mockResolvedValue(null), finishJob = vi.fn().mockResolvedValue(true)
   const lookup = vi.fn().mockResolvedValue(record), options = vi.fn().mockResolvedValue({ identity: { villageCode: identity.villageCode, surveyNumber: identity.surveyNumber },
     entries: [{ surnoc: '*', hissaNumber: '1' }], sourceUrl: record.sourceUrl, retrievedAt: record.retrievedAt })
-  const deps = { authenticate, claimUserLookup, getStatus, setProfile, claimJob, finishJob, lookup, options }
+  const deps = { authenticate, claimUserLookup, getStatus, setProfile, setMatchExcluded, claimJob, finishJob, lookup, options }
   return { ...deps, handler: createEstateHoldingsHandler(deps, secret), deps }
 }
 afterEach(() => { vi.useRealTimers() })
 
 describe('private estate holdings endpoint', () => {
+  it('removes and restores only an authenticated account exact match without an official lookup', async () => {
+    const deps = setup()
+    for (const mode of ['exclude', 'restore']) {
+      const response = await deps.handler(browserRequest({ mode, identity }))
+      expect(response.status).toBe(200)
+      expect(response.headers.get('Cache-Control')).toBe('no-store')
+      expect(await response.json()).toEqual(status)
+      expect(deps.setMatchExcluded).toHaveBeenLastCalledWith('verified-user-id', identity, mode === 'exclude')
+    }
+    expect(deps.getStatus).toHaveBeenCalledTimes(2)
+    expect(deps.lookup).not.toHaveBeenCalled(); expect(deps.options).not.toHaveBeenCalled()
+    expect(deps.claimUserLookup).not.toHaveBeenCalled(); expect(deps.setProfile).not.toHaveBeenCalled()
+  })
+  it('rejects forged or malformed removal identities and cannot mutate another account', async () => {
+    const deps = setup()
+    for (const mode of ['exclude', 'restore']) {
+      for (const input of [
+        { mode, identity, userId: 'foreign-user' },
+        { mode, identity: { ...identity, userId: 'foreign-user' } },
+        { mode, identity: { ...identity, villageCode: 'unsupported' } },
+        { mode, identity: { ...identity, hissaNumber: '' } },
+        { mode, identity: { ...identity, surveyNumber: 92 } },
+        { mode, identity: { ...identity, surveyNumber: '<script>' } },
+        { mode, identity: null },
+        { mode, identity, excluded: true }
+      ]) expect((await deps.handler(browserRequest(input))).status).toBe(400)
+    }
+    expect(deps.setMatchExcluded).not.toHaveBeenCalled(); expect(deps.getStatus).not.toHaveBeenCalled()
+    expect(deps.lookup).not.toHaveBeenCalled()
+    deps.authenticate.mockResolvedValue(null)
+    expect((await deps.handler(browserRequest({ mode: 'exclude', identity }))).status).toBe(401)
+    expect(deps.setMatchExcluded).not.toHaveBeenCalled()
+  })
+  it('fails closed for unowned matches and hides mutation errors without returning stale status', async () => {
+    const deps = setup()
+    deps.setMatchExcluded.mockResolvedValue(false)
+    expect((await deps.handler(browserRequest({ mode: 'exclude', identity }))).status).toBe(409)
+    expect(deps.getStatus).not.toHaveBeenCalled()
+    deps.setMatchExcluded.mockRejectedValue(new Error('private database details'))
+    const response = await deps.handler(browserRequest({ mode: 'restore', identity }))
+    expect(response.status).toBe(503); expect(await response.text()).not.toContain('private database')
+    expect(deps.getStatus).not.toHaveBeenCalled()
+    const withoutMutation = createEstateHoldingsHandler({ ...deps.deps, setMatchExcluded: undefined }, secret)
+    expect((await withoutMutation(browserRequest({ mode: 'exclude', identity }))).status).toBe(503)
+  })
   it('authenticates status before reading private data and uses the verified account only', async () => {
     const deps = setup(), response = await deps.handler(browserRequest())
     expect(response.status).toBe(200); expect(await response.json()).toEqual(status)

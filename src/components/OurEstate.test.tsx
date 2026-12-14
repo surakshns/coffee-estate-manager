@@ -2,7 +2,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { StrictMode } from 'react'
+import { StrictMode, useState } from 'react'
 import { OurEstate } from './OurEstate'
 import { EstateMapCanvas, type EstateMapParcel } from './EstateMapCanvas'
 import type { SurveyParcel } from '../lib/farmSurveyMap'
@@ -39,6 +39,69 @@ afterEach(() => { cleanup(); vi.useRealTimers(); vi.unstubAllGlobals(); document
 async function mapsReady() { await waitFor(() => expect(document.querySelector('[data-estate-parcel="2301110012:whole_survey:12::"]')).toBeTruthy()) }
 
 describe('Our Estate map', () => {
+  it('removes the chosen Hissa from the green map and acreage and lets it be restored', async () => {
+    const identity = { villageCode: '2301110012', surveyNumber: '12', surnoc: '*', hissaNumber: '1A' }
+    const remove = vi.fn(), restore = vi.fn(), user = userEvent.setup()
+    function ManagedEstate() {
+      const [included, setIncluded] = useState(true)
+      return <OurEstate userId="synthetic-user" targetName="Synthetic holder" ownershipMatches={included ? [identity] : []} excludedOwnershipMatches={included ? [] : [identity]} ownershipTotalAcres={included ? 4.25 : 0}
+        onExcludeOwnership={async value => { remove(value); setIncluded(false) }} onRestoreOwnership={async value => { restore(value); setIncluded(true) }} />
+    }
+    render(<ManagedEstate />); await mapsReady()
+    const path = document.querySelector('path[data-estate-parcel="2301110012:hissa:12:*:1A"]')!
+    fireEvent.click(path)
+    await user.click(screen.getByRole('button', { name: 'Remove survey 12 / 1A from our estate' }))
+    expect(remove).toHaveBeenCalledWith(identity)
+    expect(path.classList.contains('oe-holding')).toBe(false)
+    expect(document.querySelector('.oe-holder-marker')).toBeNull()
+    expect(screen.getByLabelText('Matching holder recorded acreage').textContent).toContain('0 acres')
+    expect(screen.getByText('No surveys are currently included in our estate.')).toBeTruthy()
+    expect(screen.queryByRole('complementary', { name: 'Selected estate parcel' })).toBeNull()
+    await user.click(screen.getByText('Removed surveys (1)'))
+    await user.click(screen.getByRole('button', { name: 'Restore survey 12 / 1A to our estate' }))
+    expect(restore).toHaveBeenCalledWith(identity)
+    expect(path.classList.contains('oe-holding')).toBe(true)
+    expect(screen.getByLabelText('Matching holder recorded acreage').textContent).toContain('4.25 acres')
+  })
+  it('removes one unmapped Hissa while retaining a sibling on the same whole-survey marker', async () => {
+    const first = { villageCode: '2301110038', surveyNumber: '45', surnoc: '*', hissaNumber: '9' }
+    const second = { ...first, hissaNumber: '10' }, remove = vi.fn(), user = userEvent.setup()
+    function ManagedEstate() {
+      const [matches, setMatches] = useState([first, second])
+      return <OurEstate userId="synthetic-user" targetName="Synthetic holder" ownershipMatches={matches} onExcludeOwnership={async identity => { remove(identity); setMatches([second]) }} />
+    }
+    render(<ManagedEstate />); await mapsReady()
+    fireEvent.click(document.querySelector('.oe-approximate-marker')!)
+    expect(screen.getByRole('button', { name: 'Remove survey 45 / 9 from our estate' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Remove survey 45 / 10 from our estate' })).toBeTruthy()
+    await user.click(screen.getByRole('button', { name: 'Remove survey 45 / 9 from our estate' }))
+    expect(remove).toHaveBeenCalledWith(first)
+    expect(document.querySelectorAll('.oe-approximate-marker')).toHaveLength(1)
+    fireEvent.click(document.querySelector('.oe-approximate-marker')!)
+    expect(api.details).toHaveBeenLastCalledWith(expect.objectContaining({ initialRecord: second }))
+    expect(screen.queryByRole('button', { name: 'Remove survey 45 / 9 from our estate' })).toBeNull()
+  })
+  it('keeps ownership and the removal action available when saving fails', async () => {
+    const user = userEvent.setup(), remove = vi.fn().mockRejectedValue(new Error('Could not save this change.'))
+    render(<OurEstate userId="synthetic-user" targetName="Synthetic holder" ownershipMatches={[{ villageCode: '2301110012', surveyNumber: '12', surnoc: '*', hissaNumber: '1A' }]} onExcludeOwnership={remove} />)
+    await mapsReady()
+    const path = document.querySelector('path[data-estate-parcel="2301110012:hissa:12:*:1A"]')!
+    fireEvent.click(path)
+    await user.click(screen.getByRole('button', { name: 'Remove survey 12 / 1A from our estate' }))
+    expect(screen.getByRole('alert').textContent).toContain('Could not save this change.')
+    expect(path.classList.contains('oe-holding')).toBe(true)
+    expect((screen.getByRole('button', { name: 'Remove survey 12 / 1A from our estate' }) as HTMLButtonElement).disabled).toBe(false)
+  })
+  it('can remove a matching record with no map outline from the holder bar', async () => {
+    const identity = { villageCode: '2301110012', surveyNumber: '99', surnoc: '*', hissaNumber: '8' }
+    const user = userEvent.setup(), remove = vi.fn().mockResolvedValue(undefined)
+    render(<OurEstate userId="synthetic-user" targetName="Synthetic holder" ownershipMatches={[identity]} onExcludeOwnership={remove} />)
+    await mapsReady()
+    await user.click(screen.getByRole('button', { name: /Synthetic holder/ }))
+    await user.click(screen.getByText('Manage included surveys'))
+    await user.click(screen.getByRole('button', { name: 'Remove survey 99 / 8 from our estate' }))
+    expect(remove).toHaveBeenCalledWith(identity)
+  })
   it('keeps the page fixed, reveals acreage only on click and restores scrolling on exit', async () => {
     document.body.style.overflow = 'auto'
     const user = userEvent.setup(), exit = vi.fn(), menu = vi.fn()

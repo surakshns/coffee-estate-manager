@@ -132,6 +132,25 @@ describe('partial holdings coverage and nonoverlapping recorded shares', () => {
     const whole = match({ landCode: 'whole-land', identity: { ...identity, hissaNumber: '*' }, matchedAcres: 10 })
     expect(aggregateMatches([whole, match()], true)).toMatchObject({ knownAcres: 2.25, unknownCount: 1, overlapCount: 1, totalAcres: null, uniqueRecords: 2 })
   })
+  it.each(['*', '**', '0'])('does not reactivate overlapping whole record %s after its numbered Hissa is removed', wholeHissa => {
+    const whole = match({ landCode: 'whole-land', identity: { ...identity, hissaNumber: wholeHissa }, matchedAcres: 10 })
+    const excluded = [identity]
+    expect(aggregateMatches([whole], true, excluded)).toMatchObject({ knownAcres: 0, unknownCount: 1, overlapCount: 1, totalAcres: null, uniqueRecords: 1, coverageComplete: true })
+    const sibling = match({ landCode: 'sibling-land', identity: { ...identity, hissaNumber: '5' }, matchedAcres: 1.5 })
+    expect(aggregateMatches([whole, sibling], false, excluded)).toMatchObject({ knownAcres: 1.5, unknownCount: 1, overlapCount: 1, totalAcres: null, uniqueRecords: 2 })
+  })
+  it('keeps different village, survey and Surnoc whole shares independent of a removed Hissa', () => {
+    for (const patch of [{ villageCode: '2301110012' as const }, { surveyNumber: '73' }, { surnoc: 'A' }]) {
+      const whole = match({ identity: { ...identity, ...patch, hissaNumber: '*' }, matchedAcres: 10 })
+      expect(aggregateMatches([whole], true, [identity])).toMatchObject({ knownAcres: 10, unknownCount: 0, overlapCount: 0, totalAcres: 10 })
+    }
+    const whole = match({ identity: { ...identity, hissaNumber: '*' }, matchedAcres: 10 })
+    expect(aggregateMatches([whole], true, [{ ...identity, hissaNumber: '**' }])).toMatchObject({ knownAcres: 10, unknownCount: 0, totalAcres: 10 })
+  })
+  it('retains an included specific alias sharing a land code when another numbered identity is excluded', () => {
+    const alias = match({ identity: { ...identity, hissaNumber: '*' } })
+    expect(aggregateMatches([match(), alias], true, [{ ...identity, hissaNumber: '5' }])).toMatchObject({ knownAcres: 2.25, unknownCount: 0, overlapCount: 0, totalAcres: 2.25, uniqueRecords: 1 })
+  })
   it('keeps unrelated whole records and deduplicates whole/specific aliases with the same land code', () => {
     const unrelated = match({ landCode: 'whole-land', identity: { ...identity, surveyNumber: '73', hissaNumber: '*' }, matchedAcres: 10 })
     const alias = match({ identity: { ...identity, hissaNumber: '*' } })

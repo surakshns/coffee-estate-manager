@@ -26,6 +26,8 @@ export interface EstateHoldingsStatus {
   holderAliases?: string[]
   configuredAt: string
   matches: EstateHoldingMatch[]
+  excludedMatches?: EstateHoldingMatch[]
+  excludedIdentities?: RtcLookupRequest[]
   surveysTotal: number
   surveysChecked: number
   recordsChecked: number
@@ -48,6 +50,7 @@ export interface EstateHoldingsDependencies {
   claimUserLookup: (userId: string) => Promise<boolean>
   getStatus: (userId: string) => Promise<EstateHoldingsStatus | null>
   setProfile: (userId: string, holderName: string, identity: RtcLookupRequest, record: RtcRecord) => Promise<void>
+  setMatchExcluded?: (userId: string, identity: RtcLookupRequest, excluded: boolean) => Promise<boolean>
   claimJob: (signal?: AbortSignal) => Promise<EstateHolderJob | null>
   finishJob: (job: EstateHolderJob, result: EstateHolderJobResult | null, signal?: AbortSignal) => Promise<boolean>
   lookup?: (request: RtcLookupRequest, signal?: AbortSignal) => Promise<RtcRecord>
@@ -158,6 +161,17 @@ export function createEstateHoldingsHandler(dependencies: EstateHoldingsDependen
       if (suppliedSecret !== null && input.mode !== 'status') return json({ error: 'Unauthorized.' }, 401)
       if (input.mode === 'status') {
         onlyKeys(input, ['mode'])
+        return json(await dependencies.getStatus(userId))
+      }
+      if (input.mode === 'exclude' || input.mode === 'restore') {
+        onlyKeys(input, ['mode', 'identity'])
+        const identity = validateRtcLookupRequest(input.identity)
+        if (!dependencies.setMatchExcluded) throw new Error(UNAVAILABLE)
+        // Only private, previously matched references can be excluded. The
+        // database checks account ownership; this action never fetches an RTC.
+        if (!await dependencies.setMatchExcluded(userId, identity, input.mode === 'exclude')) {
+          return json({ error: 'This survey is no longer in your estate records. Refresh your estate and try again.' }, 409)
+        }
         return json(await dependencies.getStatus(userId))
       }
       if (input.mode !== 'choose') return json({ error: 'Unknown estate matching action.' }, 400)

@@ -1,5 +1,17 @@
 # Our Estate — 9 October 2026
 
+## Removing a survey from our estate — 14 December 2026
+
+Select an owned parcel and use **Remove** under **Included in our estate**. Each row names its exact survey, Surnoc and Hissa; removing one Hissa does not remove its siblings. The bottom holder card also has **Manage included surveys**, including matches without map outlines. **Removed surveys** provides a **Restore** action.
+
+A successful removal clears that record's green fill, ownership marker and estimated shading, then updates the recorded acreage. Public survey outlines and official RTC records remain available. The correction is private to the signed-in account and persists across refreshes, RTC rechecks, alias rescans and worker/profile replacement. Restoration reverses that correction. Failed saves retain the existing ownership marking and offer a retry; account changes abort pending requests.
+
+Farm Intelligence reads the same included records and acreage. Removed saved survey/map references are cleared without changing crop, block or insurance entries. Removing every record shows **No surveys included** and zero included recorded acreage, with incomplete scan coverage still indicated. Removing a numbered Hissa cannot reactivate a potentially overlapping whole-record share in the acreage subtotal.
+
+Backend activation completed on 14 December 2026: migration `202611020001_private_estate_holder_exclusions.sql` is installed, and `farm-estate-holdings` is ACTIVE at version 3. The migration adds a private correction table, service-only mutation RPC and exclusion-aware status response. Browser writes and direct mutation-RPC execution remain denied; the existing handler authenticates account-scoped changes. No SQL Editor action remains for this feature. The frontend changes are local pending publication. For a new installation, apply the migration before deploying the updated holder function. Its SQL regression must run in a disposable database, not against production.
+
+Verification on 14 December 2026: all 679 tests across 57 files and the production build passed. Four relevant migrations applied unchanged in a disposable PGlite/PostgreSQL database, where all five estate/survey SQL regressions passed. Automated UI tests cover removal/restoration, sibling Hissas, unmapped records, failed saves and account changes. The synthetic phone preview loaded the holder card; OS computer-use permissions prevented the remaining manual interaction and screenshot checks.
+
 ## Using the map
 
 Open **Our Estate** in the desktop navigation or the phone's **Menu**. The map fills the viewport with floating controls, a back button and access to the app menu. The page does not scroll; expanded detail panels and search results scroll within their own bounded areas. Both Hebbasale and Devihalli load together from the existing authenticated survey cache. The opening view shows the full village map for 550 ms, then smoothly flies to the available estate polygons and approximate markers over 1.2 seconds when private matches arrive, without opening a parcel or showing acreage. Dragging, pinching, selecting, fitting the village or using zoom buttons cancels the flight immediately. Background matching updates do not interrupt a view the user has moved. **My estate** animates back to the holdings; viewport resizing refits them for portrait or landscape until the user takes control. Reduced-motion preferences use an immediate fit. Pending timers and animation frames are cancelled when the map closes.
@@ -34,7 +46,7 @@ The activated functions are:
 
 | Function | Verified deployment |
 | --- | --- |
-| `farm-estate-holdings` | ACTIVE, version 2 |
+| `farm-estate-holdings` | ACTIVE, version 3 (14 December update) |
 | `farm-rtc-lookup` | ACTIVE, version 4 |
 | `farm-intelligence-sync` | ACTIVE, version 5 |
 

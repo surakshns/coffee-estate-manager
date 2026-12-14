@@ -3,7 +3,7 @@ import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { OurEstateWorkspace } from './OurEstateWorkspace'
 import type { EstateHolderStatus } from '../lib/estateHoldingsClient'
-import type { RtcRecord } from '../lib/farmRtcClient'
+import type { RtcLookupRequest, RtcRecord } from '../lib/farmRtcClient'
 
 const api = vi.hoisted(() => ({ load: vi.fn() }))
 vi.mock('../lib/estateHoldingsClient', () => ({ loadEstateHolderStatus: api.load }))
@@ -11,11 +11,16 @@ const identity = { villageCode: '2301110038' as const, surveyNumber: '72', surno
 const record = { identity } as RtcRecord
 vi.mock('./OurEstate', () => ({ OurEstate: (props: {
   targetName?: string; ownershipLoading: boolean; ownershipStatus: string; ownershipTotalAcres: number;
+  ownershipMatches: RtcLookupRequest[]; excludedOwnershipMatches: RtcLookupRequest[]; ownershipSaving: boolean;
   onChooseHolder: (record: RtcRecord, name: string) => Promise<void>; onRefreshOwnership: () => void;
+  onExcludeOwnership: (identity: RtcLookupRequest) => Promise<void>; onRestoreOwnership: (identity: RtcLookupRequest) => Promise<void>;
 }) => <div>
   <span>{props.targetName ?? 'Unconfigured'}</span><span>{props.ownershipStatus}</span><span>{props.ownershipTotalAcres} acres</span>
   <button disabled={props.ownershipLoading} onClick={() => void props.onChooseHolder(record, 'Synthetic holder').catch(() => {})}>Choose holder</button>
   <button onClick={props.onRefreshOwnership}>Refresh status</button>
+  <span>{props.ownershipMatches?.length ?? 0} included</span><span>{props.excludedOwnershipMatches?.length ?? 0} removed</span>
+  <button disabled={props.ownershipSaving} onClick={() => void props.onExcludeOwnership(identity).catch(() => {})}>Remove survey</button>
+  <button disabled={props.ownershipSaving} onClick={() => void props.onRestoreOwnership(identity).catch(() => {})}>Restore survey</button>
 </div> }))
 const status: EstateHolderStatus = { holderName: 'Synthetic holder', configuredAt: '2026-10-07T03:00:00Z', matches: [{ identity, matchedAcres: 1.25, landCode: 'synthetic-land', lastCheckedAt: '2026-10-07T03:00:00Z' }], surveysTotal: 2, surveysChecked: 1, recordsChecked: 1, pending: 1, unavailable: 0, lastCheckedAt: '2026-10-07T03:00:00Z' }
 beforeEach(() => { vi.useFakeTimers(); vi.clearAllMocks(); api.load.mockResolvedValue(null) })
@@ -23,6 +28,76 @@ afterEach(() => { cleanup(); vi.useRealTimers() })
 async function settle() { await act(async () => {}) }
 
 describe('Our Estate account workspace', () => {
+  it('does not count a potentially overlapping whole record after its Hissa is removed', async () => {
+    const whole = { ...status.matches[0], identity: { ...identity, hissaNumber: '*' }, matchedAcres: 6, landCode: 'synthetic-whole' }
+    api.load.mockResolvedValueOnce({ ...status, matches: [whole, ...status.matches] })
+    render(<OurEstateWorkspace userId="first-account" />); await settle()
+    expect(screen.getByText('1.25 acres')).toBeTruthy()
+    api.load.mockResolvedValueOnce({ ...status, matches: [whole], excludedIdentities: [identity] })
+    fireEvent.click(screen.getByText('Remove survey')); await settle()
+    expect(screen.getByText('0 acres')).toBeTruthy()
+    expect(screen.queryByText('6 acres')).toBeNull()
+    expect(screen.getByText(/Whole-survey records that may overlap subdivisions/)).toBeTruthy()
+  })
+  it('keeps a removed survey restorable after its worker snapshot is replaced', async () => {
+    api.load.mockResolvedValueOnce({ ...status, matches: [], excludedMatches: [], excludedIdentities: [identity] })
+    render(<OurEstateWorkspace userId="first-account" />); await settle()
+    expect(screen.getByText('1 removed')).toBeTruthy()
+    api.load.mockResolvedValueOnce(status)
+    fireEvent.click(screen.getByText('Restore survey')); await settle()
+    expect(api.load.mock.calls.at(-1)?.[1]).toEqual({ mode: 'restore', identity })
+    expect(screen.getByText('0 removed')).toBeTruthy()
+  })
+  it('persists removal, keeps polling from interrupting it, and restores the exact record and acreage', async () => {
+    api.load.mockResolvedValueOnce(status)
+    render(<OurEstateWorkspace userId="first-account" />); await settle()
+    let finish!: (value: EstateHolderStatus) => void
+    api.load.mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
+    fireEvent.click(screen.getByText('Remove survey')); await settle()
+    expect(api.load.mock.calls[1][1]).toEqual({ mode: 'exclude', identity })
+    const signal = api.load.mock.calls[1][0] as AbortSignal
+    fireEvent(document, new Event('visibilitychange'))
+    await act(async () => { await vi.advanceTimersByTimeAsync(60000) })
+    expect(api.load).toHaveBeenCalledTimes(2); expect(signal.aborted).toBe(false)
+    const removed = { ...status, matches: [], excludedMatches: status.matches }
+    await act(async () => finish(removed))
+    expect(screen.getByText('0 acres')).toBeTruthy(); expect(screen.getByText('1 removed')).toBeTruthy()
+    api.load.mockResolvedValue(removed)
+    fireEvent.click(screen.getByText('Refresh status')); await settle()
+    expect(screen.getByText('0 included')).toBeTruthy()
+    api.load.mockResolvedValueOnce(status)
+    fireEvent.click(screen.getByText('Restore survey')); await settle()
+    expect(api.load.mock.calls.at(-1)?.[1]).toEqual({ mode: 'restore', identity })
+    expect(screen.getByText('1.25 acres')).toBeTruthy(); expect(screen.getByText('1 included')).toBeTruthy()
+  })
+  it('aborts a pending ownership change on account switch and ignores its result', async () => {
+    api.load.mockResolvedValueOnce(status)
+    const view = render(<OurEstateWorkspace userId="first-account" />); await settle()
+    let finish!: (value: EstateHolderStatus) => void
+    api.load.mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
+    fireEvent.click(screen.getByText('Remove survey')); await settle()
+    const signal = api.load.mock.calls[1][0] as AbortSignal
+    view.rerender(<OurEstateWorkspace userId="second-account" />)
+    expect(signal.aborted).toBe(true)
+    await act(async () => finish({ ...status, matches: [], excludedMatches: status.matches }))
+    expect(screen.getByText('Unconfigured')).toBeTruthy(); expect(screen.getByText('0 removed')).toBeTruthy()
+  })
+  it('does not restore an old poll response after removal, and keeps ownership when a removal fails', async () => {
+    api.load.mockResolvedValueOnce(status)
+    render(<OurEstateWorkspace userId="first-account" />); await settle()
+    api.load.mockRejectedValueOnce(new Error('Could not save removal.'))
+    fireEvent.click(screen.getByText('Remove survey')); await settle()
+    expect(screen.getByText('1.25 acres')).toBeTruthy(); expect(screen.getByText('1 included')).toBeTruthy()
+    let finish!: (value: EstateHolderStatus) => void
+    api.load.mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
+    fireEvent.click(screen.getByText('Refresh status')); await settle()
+    const signal = api.load.mock.calls.at(-1)![0] as AbortSignal
+    api.load.mockResolvedValueOnce({ ...status, matches: [], excludedMatches: status.matches })
+    fireEvent.click(screen.getByText('Remove survey')); await settle()
+    expect(signal.aborted).toBe(true)
+    await act(async () => finish(status))
+    expect(screen.getByText('0 acres')).toBeTruthy(); expect(screen.getByText('0 included')).toBeTruthy()
+  })
   it('retains partial acreage and honestly reports unknown shares and incomplete inventory', async () => {
     api.load.mockResolvedValue({ ...status, matches: [...status.matches, { ...status.matches[0], landCode: 'unknown-land', matchedAcres: null }] })
     render(<OurEstateWorkspace userId="first-account" />); await settle()

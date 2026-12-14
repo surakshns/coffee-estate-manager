@@ -101,7 +101,7 @@ export interface HoldingsAggregate {
 }
 
 /** A subtotal remains useful during scanning; a final total requires complete, unambiguous coverage. */
-export function aggregateMatches(matches: readonly Pick<OwnedRtcMatch, 'identity' | 'landCode' | 'matchedAcres'>[], coverageComplete = false): HoldingsAggregate {
+export function aggregateMatches(matches: readonly Pick<OwnedRtcMatch, 'identity' | 'landCode' | 'matchedAcres'>[], coverageComplete = false, excludedIdentities: readonly RtcLookupRequest[] = []): HoldingsAggregate {
   const parcels = new Map<string, { identities: RtcLookupRequest[]; values: Set<number | null> }>()
   for (const match of matches) {
     const key = `${match.identity.villageCode}:${match.landCode}`
@@ -113,6 +113,10 @@ export function aggregateMatches(matches: readonly Pick<OwnedRtcMatch, 'identity
   const numberedGroups = new Set<string>()
   const group = (identity: RtcLookupRequest) => `${identity.villageCode}:${identity.surveyNumber}:${identity.surnoc}`
   for (const parcel of parcels.values()) for (const identity of parcel.identities) if (!isWholeRtcHissa(identity.hissaNumber)) numberedGroups.add(group(identity))
+  // A removed numbered Hissa still proves a whole-record share may overlap it.
+  // Do not reactivate that whole share and count removed land after exclusion,
+  // including when the worker has replaced the removed record's snapshot.
+  for (const identity of excludedIdentities) if (!isWholeRtcHissa(identity.hissaNumber)) numberedGroups.add(group(identity))
   let knownAcres = 0, unknownCount = 0, overlapCount = 0
   for (const parcel of parcels.values()) {
     const hasSpecificRecord = parcel.identities.some(identity => !isWholeRtcHissa(identity.hissaNumber))

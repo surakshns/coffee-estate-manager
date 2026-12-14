@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
-import { ArrowLeft, ArrowUpRight, ChevronDown, ChevronUp, Expand, Layers, LocateFixed, MapPin, Maximize2, Menu, RefreshCw, Search, ShieldCheck, X } from 'lucide-react'
+import { ArrowLeft, ArrowUpRight, ChevronDown, ChevronUp, Expand, Layers, LocateFixed, MapPin, Maximize2, Menu, MinusCircle, RefreshCw, RotateCcw, Search, ShieldCheck, X } from 'lucide-react'
 import { FarmParcelDetails } from './FarmParcelDetails'
 import { EstateMapCanvas, type EstateMapParcel } from './EstateMapCanvas'
 import { SURVEY_VILLAGES, SURVEY_LAYER, clearSurveyMapCache, loadSurveyParcels, loadVillageHissaParcels, parcelPoint, type Position } from '../lib/farmSurveyMap'
@@ -12,12 +12,20 @@ type MapSet = { whole: EstateMapParcel[]; hissa: EstateMapParcel[] }
 const EMPTY_MATCHES: EstateOwnershipMatch[] = []
 const parcelTitle = (item: EstateMapParcel) => `Survey ${item.parcel.survey}${item.parcel.hissa ? ` / ${item.parcel.hissa}` : ''}`
 const compareParcels = (a: EstateMapParcel, b: EstateMapParcel) => a.village.name.localeCompare(b.village.name) || Number(a.parcel.survey) - Number(b.parcel.survey) || (a.parcel.hissa ?? '').localeCompare(b.parcel.hissa ?? '', 'en', { numeric: true })
+const matchKey = (match: EstateOwnershipMatch) => `${match.villageCode}:${match.surveyNumber}:${match.surnoc}:${match.hissaNumber}`
+const matchTitle = (match: EstateOwnershipMatch) => `Survey ${match.surveyNumber}${match.hissaNumber ? ` / ${match.hissaNumber}` : ''}${match.surnoc && match.surnoc !== '*' ? ` · Surnoc ${match.surnoc}` : ''}`
+function recordIdentity(match: EstateOwnershipMatch): RtcLookupRequest | null {
+  if (!SURVEY_VILLAGES.some(village => village.bhoomi === match.villageCode) || !match.surnoc || !match.hissaNumber) return null
+  return { villageCode: match.villageCode as RtcLookupRequest['villageCode'], surveyNumber: match.surveyNumber, surnoc: match.surnoc, hissaNumber: match.hissaNumber }
+}
 
-export function OurEstate({ userId, email, ownershipMatches = EMPTY_MATCHES, ownershipLoading = false, ownershipError = '', ownershipStatus = '', ownershipTotalAcres = null, ownershipRecordCount, targetName, holderAliases = [], onExit, onOpenMenu, onRefreshOwnership, onRtcRecord, onChooseHolder }: {
+export function OurEstate({ userId, email, ownershipMatches = EMPTY_MATCHES, excludedOwnershipMatches = EMPTY_MATCHES, ownershipLoading = false, ownershipSaving = false, ownershipError = '', ownershipStatus = '', ownershipTotalAcres = null, ownershipRecordCount, targetName, holderAliases = [], onExit, onOpenMenu, onRefreshOwnership, onRtcRecord, onChooseHolder, onExcludeOwnership, onRestoreOwnership }: {
   userId: string
   email?: string | null
   ownershipMatches?: EstateOwnershipMatch[]
+  excludedOwnershipMatches?: EstateOwnershipMatch[]
   ownershipLoading?: boolean
+  ownershipSaving?: boolean
   ownershipError?: string
   ownershipStatus?: string
   ownershipTotalAcres?: number | null
@@ -29,12 +37,16 @@ export function OurEstate({ userId, email, ownershipMatches = EMPTY_MATCHES, own
   onRefreshOwnership?: () => void
   onRtcRecord?: (record: RtcRecord) => void
   onChooseHolder?: (record: RtcRecord, holderName: string) => void | Promise<void>
+  onExcludeOwnership?: (identity: RtcLookupRequest) => Promise<void>
+  onRestoreOwnership?: (identity: RtcLookupRequest) => Promise<void>
 }) {
   const [maps, setMaps] = useState<MapSet>({ whole: [], hissa: [] }), [loading, setLoading] = useState(true), [error, setError] = useState(''), [retry, setRetry] = useState(0)
   const [villageFilter, setVillageFilter] = useState('both'), [query, setQuery] = useState(''), [selectedId, setSelectedId] = useState<string | null>(null), [focusId, setFocusId] = useState<string | null>(null)
   const [showSubdivisions, setShowSubdivisions] = useState(false), [showHoldings, setShowHoldings] = useState(false), [expandedDetails, setExpandedDetails] = useState(true), [fullscreen, setFullscreen] = useState(false)
   const [latestRecord, setLatestRecord] = useState<{ parcelId: string; record: RtcRecord } | null>(null), [chosenHolder, setChosenHolder] = useState(''), [holderSaving, setHolderSaving] = useState(false), [holderError, setHolderError] = useState('')
   const [initialRtcRecord, setInitialRtcRecord] = useState<{ parcelId: string; identity: RtcLookupRequest } | null>(null)
+  const [ownershipAction, setOwnershipAction] = useState(''), [ownershipActionError, setOwnershipActionError] = useState('')
+  const [ownershipActionNotice, setOwnershipActionNotice] = useState('')
   const [estateFocusRequest, setEstateFocusRequest] = useState(0)
   const [searchOpen, setSearchOpen] = useState(false)
   const searchId = useId(), searchInput = useRef<HTMLInputElement | null>(null)
@@ -99,6 +111,7 @@ export function OurEstate({ userId, email, ownershipMatches = EMPTY_MATCHES, own
   const point = useMemo<Position | null>(() => { if (!chosen) return null; try { return parcelPoint(chosen.parcel) } catch { return null } }, [chosen])
   const related = useMemo(() => chosen ? maps.hissa.filter(item => item.village.id === chosen.village.id && item.parcel.survey === chosen.parcel.survey) : [], [chosen, maps.hissa])
   const wholeSurvey = chosen ? maps.whole.find(item => item.village.id === chosen.village.id && item.parcel.survey === chosen.parcel.survey) : null
+  const chosenMatches = chosen ? ownershipMatches.filter(match => match.villageCode === chosen.village.bhoomi && match.surveyNumber === chosen.parcel.survey && (chosen.level === 'whole_survey' || (match.surnoc === chosen.parcel.surnoc && match.hissaNumber === chosen.parcel.hissa))) : []
   const matchLocations = useMemo(() => ownershipMatches.map(match => {
     const sameSurvey = (item: EstateMapParcel) => item.village.bhoomi === match.villageCode && item.parcel.survey === match.surveyNumber
     const exact = maps.hissa.find(item => sameSurvey(item) && item.parcel.surnoc === match.surnoc && item.parcel.hissa === match.hissaNumber)
@@ -169,6 +182,27 @@ export function OurEstate({ userId, email, ownershipMatches = EMPTY_MATCHES, own
     catch (cause) { setHolderError(cause instanceof Error ? cause.message : 'The recorded holder could not be selected. Try again.') }
     finally { setHolderSaving(false) }
   }
+  async function changeOwnership(match: EstateOwnershipMatch, restore = false) {
+    const identity = recordIdentity(match), action = restore ? onRestoreOwnership : onExcludeOwnership
+    if (!identity || !action || ownershipAction || ownershipSaving) return
+    setOwnershipAction(`${restore ? 'restore' : 'exclude'}:${matchKey(match)}`); setOwnershipActionError(''); setOwnershipActionNotice('')
+    try {
+      await action(identity)
+      setOwnershipActionNotice(`${matchTitle(match)} ${restore ? 'restored to' : 'removed from'} our estate.`)
+      if (!restore) { setSelectedId(null); setFocusId(null); setShowHoldings(true) }
+    }
+    catch (cause) { setOwnershipActionError(cause instanceof Error ? cause.message : 'The estate change could not be saved. Try again.') }
+    finally { setOwnershipAction('') }
+  }
+  function ownershipRows(matches: EstateOwnershipMatch[], restore = false) {
+    return matches.map(match => <div className="oe-ownership-row" key={matchKey(match)}><span><strong>{matchTitle(match)}</strong><small>{SURVEY_VILLAGES.find(village => village.bhoomi === match.villageCode)?.name}</small></span><button type="button" disabled={ownershipSaving || !!ownershipAction || !recordIdentity(match)} aria-label={`${restore ? 'Restore' : 'Remove'} ${matchTitle(match).replace(/^Survey/, 'survey')} ${restore ? 'to' : 'from'} our estate`} onClick={() => void changeOwnership(match, restore)}>{ownershipAction === `${restore ? 'restore' : 'exclude'}:${matchKey(match)}` ? 'Saving…' : restore ? <><RotateCcw size={14} />Restore</> : <><MinusCircle size={14} />Remove</>}</button></div>)
+  }
+  const ownershipManagement = <>
+    {ownershipActionNotice && <p className="oe-ownership-notice" role="status">{ownershipActionNotice}</p>}
+    {ownershipActionError && <p className="oe-ownership-error" role="alert">{ownershipActionError}</p>}
+    {onExcludeOwnership && ownershipMatches.length > 0 && <details className="oe-ownership-management"><summary>Manage included surveys</summary><p>Remove a survey or Hissa that is not ours.</p>{ownershipRows(ownershipMatches)}</details>}
+    {onRestoreOwnership && excludedOwnershipMatches.length > 0 && <details className="oe-ownership-management"><summary>Removed surveys ({excludedOwnershipMatches.length})</summary>{ownershipRows(excludedOwnershipMatches, true)}</details>}
+  </>
   useEffect(() => { if (searchOpen) searchInput.current?.focus() }, [searchOpen])
   const mapActions = <div className="oe-top-tools"><button type="button" className="oe-focus-estate" aria-label="Focus my estate" disabled={!holdingIds.size} onClick={focusEstate}><LocateFixed size={18} /><span>My estate</span></button><button type="button" aria-label="Hissa outlines" className={showSubdivisions ? 'is-active' : ''} aria-pressed={showSubdivisions} onClick={() => setShowSubdivisions(value => !value)}><Layers size={18} /><span>Hissa outlines</span></button><button type="button" aria-label="Refresh maps" disabled={loading} onClick={refresh}><RefreshCw size={18} className={loading ? 'fi-spinning' : ''} /></button><button ref={fullScreenButton} className={`oe-fullscreen-control${fullscreen ? ' is-exit' : ''}`} type="button" aria-label={fullscreen ? 'Exit fullscreen map' : 'Open fullscreen map'} onClick={() => void (fullscreen ? closeFullscreen() : openFullscreen())}>{fullscreen ? <X size={19} /> : <Maximize2 size={19} />}</button>{onOpenMenu && <button type="button" aria-label="Open estate navigation" onClick={() => void openNavigation()}><Menu size={19} /></button>}<button type="button" className="oe-search-toggle" aria-label={searchOpen ? 'Close map search' : 'Open map search'} aria-expanded={searchOpen} aria-controls={searchId} onClick={() => setSearchOpen(value => !value)}>{searchOpen ? <X size={19} /> : <Search size={19} />}</button></div>
 
@@ -188,7 +222,7 @@ export function OurEstate({ userId, email, ownershipMatches = EMPTY_MATCHES, own
       {!loading && error && <div className="oe-map-error" role="alert"><p>{error}</p><button type="button" onClick={refresh}>Retry map loading</button></div>}
       {!loading && !error && !all.length && <div className="oe-map-message"><strong>No saved outlines are available</strong><button type="button" className="button-secondary" onClick={refresh}>Retry maps</button></div>}
 
-      {targetName && <aside className={`oe-holdings${showHoldings ? ' is-open' : ''}`} aria-label="Recorded holder matches"><button type="button" className="oe-holdings-toggle" aria-expanded={showHoldings} onClick={toggleHoldings}><span className="oe-holding-dot" /><span><strong>{targetName}</strong><small>{ownershipLoading ? 'Checking estate records…' : 'View acreage & estate details'}</small></span>{showHoldings ? <ChevronDown size={18} /> : <ChevronUp size={18} />}</button>{showHoldings && <div className="oe-holdings-content">{recordedAcres !== null && <div className="oe-recorded-area" aria-label="Matching holder recorded acreage"><span>Recorded estate acreage</span><strong>{acresText} <small>acres</small></strong><p>{recordedCount} {recordedCount === 1 ? 'RTC entry' : 'RTC entries'} with a matching holder name. This totals recorded holder shares, separate from whole-survey outline area.</p></div>}<p>Matching names in official Bhoomi records. Confirm each holder and share in the current RTC.</p>{holderAliases.length > 0 && <div className="oe-holder-aliases" aria-label="Additional recorded names"><span>Also matches</span>{holderAliases.map(name => <p key={name}>{name}</p>)}</div>}{ownershipStatus && <p>{ownershipStatus}</p>}{ownershipError && <p role="alert">{ownershipError}</p>}{ownershipLoading && <p role="status">Checking available estate records…</p>}{!ownershipLoading && !ownershipMatches.length && !ownershipError && <p>No matching records are available yet.</p>}{matchLocations.map(({ match, item, exact }, index) => <button type="button" key={`${match.villageCode}:${match.surveyNumber}:${match.surnoc}:${match.hissaNumber}:${index}`} onClick={() => select(item.id, true, match)}><MapPin size={15} /><span><strong>{item.village.name} · {match.surveyNumber}{match.hissaNumber ? ` / ${match.hissaNumber}` : ''}</strong><small>{exact ? 'Mapped parcel' : estimatedHoldings.has(item.id) ? 'Estimated middle area · Hissa outline unavailable' : 'Placed on whole survey · Hissa outline unavailable'}</small></span><ArrowUpRight size={14} /></button>)}{ownershipMatches.length > matchLocations.length && <p>{ownershipMatches.length - matchLocations.length} matching records do not have a mapped survey outline.</p>}{onRefreshOwnership && <button type="button" className="oe-holdings-refresh" disabled={ownershipLoading} onClick={onRefreshOwnership}><RefreshCw size={14} />Refresh holder matches</button>}<div className="oe-map-inventory">{villageCounts.map(({ village, surveys, subdivisions }) => <small key={village.id}>{village.name}: {surveys} surveys · {subdivisions} mapped Hissas</small>)}{newest && <small>Map retrieved {new Date(newest).toLocaleString('en-IN')}</small>}</div><small>Private to your signed-in account{email ? ` · ${email}` : ''}.</small></div>}</aside>}
+      {targetName && <aside className={`oe-holdings${showHoldings ? ' is-open' : ''}`} aria-label="Recorded holder matches"><button type="button" className="oe-holdings-toggle" aria-expanded={showHoldings} onClick={toggleHoldings}><span className="oe-holding-dot" /><span><strong>{targetName}</strong><small>{ownershipLoading ? 'Checking estate records…' : 'View acreage & estate details'}</small></span>{showHoldings ? <ChevronDown size={18} /> : <ChevronUp size={18} />}</button>{showHoldings && <div className="oe-holdings-content">{recordedAcres !== null && <div className="oe-recorded-area" aria-label="Matching holder recorded acreage"><span>Recorded estate acreage</span><strong>{acresText} <small>acres</small></strong><p>{recordedCount} {recordedCount === 1 ? 'RTC entry' : 'RTC entries'} with a matching holder name. This totals recorded holder shares, separate from whole-survey outline area.</p></div>}<p>Matching names in official Bhoomi records. Confirm each holder and share in the current RTC.</p>{holderAliases.length > 0 && <div className="oe-holder-aliases" aria-label="Additional recorded names"><span>Also matches</span>{holderAliases.map(name => <p key={name}>{name}</p>)}</div>}{ownershipStatus && <p>{ownershipStatus}</p>}{ownershipError && <p role="alert">{ownershipError}</p>}{ownershipLoading && <p role="status">Checking available estate records…</p>}{!ownershipLoading && !ownershipMatches.length && !ownershipError && <p>{excludedOwnershipMatches.length ? 'No surveys are currently included in our estate.' : 'No matching records are available yet.'}</p>}{matchLocations.map(({ match, item, exact }, index) => <button type="button" key={`${match.villageCode}:${match.surveyNumber}:${match.surnoc}:${match.hissaNumber}:${index}`} onClick={() => select(item.id, true, match)}><MapPin size={15} /><span><strong>{item.village.name} · {match.surveyNumber}{match.hissaNumber ? ` / ${match.hissaNumber}` : ''}</strong><small>{exact ? 'Mapped parcel' : estimatedHoldings.has(item.id) ? 'Estimated middle area · Hissa outline unavailable' : 'Placed on whole survey · Hissa outline unavailable'}</small></span><ArrowUpRight size={14} /></button>)}{ownershipMatches.length > matchLocations.length && <p>{ownershipMatches.length - matchLocations.length} matching records do not have a mapped survey outline.</p>}{onRefreshOwnership && <button type="button" className="oe-holdings-refresh" disabled={ownershipLoading} onClick={onRefreshOwnership}><RefreshCw size={14} />Refresh holder matches</button>}{ownershipManagement}<div className="oe-map-inventory">{villageCounts.map(({ village, surveys, subdivisions }) => <small key={village.id}>{village.name}: {surveys} surveys · {subdivisions} mapped Hissas</small>)}{newest && <small>Map retrieved {new Date(newest).toLocaleString('en-IN')}</small>}</div><small>Private to your signed-in account{email ? ` · ${email}` : ''}.</small></div>}</aside>}
 
       {chosen && <aside className={`oe-details${expandedDetails ? ' is-expanded' : ''}`} aria-label="Selected estate parcel"><header><button type="button" className="oe-details-heading" aria-expanded={expandedDetails} onClick={() => setExpandedDetails(value => !value)}><span><small>{chosen.village.name}</small><strong>{parcelTitle(chosen)}</strong></span>{expandedDetails ? <ChevronDown size={18} /> : <ChevronUp size={18} />}</button><button type="button" aria-label="Close parcel details" onClick={() => setSelectedId(null)}><X size={18} /></button></header>{expandedDetails && <div className="oe-details-body">
         <div className="oe-parcel-actions"><button type="button" onClick={() => setFocusId(chosen.id)}><Expand size={14} />Focus parcel</button>{point && <a href={`https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(`${point[1]},${point[0]}`)}`} target="_blank" rel="noopener noreferrer">Open Google Maps<ArrowUpRight size={14} /></a>}</div>
@@ -196,6 +230,7 @@ export function OurEstate({ userId, email, ownershipMatches = EMPTY_MATCHES, own
         {!related.length && <p className="oe-details-note">No matching Hissa outline is published for this survey. The RTC panel can still show the available official records.</p>}
         {estimatedHoldings.has(chosen.id) && <p className="oe-details-note" aria-label="Estimated holding area">The green middle area for {estimatedHoldings.get(chosen.id)} is estimated. Its exact Hissa boundary is unavailable.</p>}
         {holdingIds.has(chosen.id) && <div className="oe-record-match"><ShieldCheck size={17} /><span>Recorded holder match{targetName ? ` for ${targetName}` : ''}. Check the names and shares below.</span></div>}
+        {onExcludeOwnership && chosenMatches.length > 0 && <section className="oe-selected-ownership" aria-label="Manage selected estate records"><h3>Included in our estate</h3>{ownershipRows(chosenMatches)}{ownershipActionError && <p className="oe-ownership-error" role="alert">{ownershipActionError}</p>}</section>}
         {!targetName && onChooseHolder && holderChoices.length > 0 && <section className="oe-holder-setup" aria-label="Choose estate holder"><h3>Mark your estate</h3><p>Select the holder name you use for your estate. The server verifies this name against the selected official RTC.</p><label>Recorded holder<select aria-label="Estate holder name" value={chosenHolder} onChange={event => setChosenHolder(event.target.value)} disabled={holderSaving}><option value="">Choose a holder in this RTC</option>{holderChoices.map(name => <option key={name} value={name}>{name}</option>)}</select></label><button type="button" className="button-secondary" disabled={!chosenHolder || holderSaving} onClick={() => void chooseHolder()}>{holderSaving ? 'Checking holder…' : 'Use this holder for my estate'}</button>{(holderError || ownershipError) && <p role="alert">{holderError || ownershipError}</p>}</section>}
         <FarmParcelDetails key={`${chosen.id}:${initialRtcRecord?.identity.surnoc ?? ''}:${initialRtcRecord?.identity.hissaNumber ?? ''}`} initialRecord={initialRtcRecord?.parcelId === chosen.id ? initialRtcRecord.identity : undefined} village={chosen.village} parcel={chosen.parcel} point={point} level={chosen.level} sourceUrl={chosen.sourceUrl} retrievedAt={chosen.retrievedAt} onRecord={recordLoaded} />
       </div>}</aside>}

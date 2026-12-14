@@ -25,6 +25,8 @@ An incomplete scan remains a measured subtotal and does not overwrite an existin
 
 Both screens mount their private state with an account key and abort outstanding requests on account change. Geometry continues to use the authenticated public map cache; private holder data is not stored in that cache. No additional backend migration or function deployment is needed for this connection.
 
+The December survey-removal feature filters both the map and this briefing through the same private included-record status. Durable excluded identities remain available after worker snapshots change. They also clear removed survey/map references from an older saved farm profile, while preserving unrelated manual fields, crop blocks and insurance. A removed Hissa remains overlap evidence so its share cannot return through a whole-record acreage fallback. A conflicting retained cultivated/block area leaves the profile total unknown; the source card continues to show the included recorded subtotal. The removal feature itself requires the exclusions migration and updated holder function documented in [Our Estate](our-estate.md).
+
 Validation: all 650 tests across 57 files passed, including linked-area/unit handling, both-village notice matching, setup prefill, draft retention and the existing account-change/holder-choice regressions. TypeScript and the production build passed. Local Safari displayed the linked records and acreage with their incomplete-scan label. The frontend changes remain local pending publication.
 
 ## Install

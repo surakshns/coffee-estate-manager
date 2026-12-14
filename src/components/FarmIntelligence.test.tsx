@@ -7,6 +7,7 @@ import { FarmOnboarding, validateFarmProfile } from './FarmOnboarding'
 import { emptyFarmProfile, emptyBlockCrop, type FarmSnapshot, type OfficialUpdate, type MarketPrice } from '../lib/farmIntelligence'
 import { estateFarmDetails } from '../lib/farmEstateProfile'
 import type { EstateHolderStatus } from '../lib/estateHoldingsClient'
+import { aggregateMatches } from '../../supabase/functions/_shared/farmEstateHoldings'
 const api=vi.hoisted(()=>({hook:vi.fn(),holdings:vi.fn(),estateDetails:vi.fn()}))
 vi.mock('../hooks/useFarmIntelligence',()=>({useFarmIntelligence:api.hook}))
 vi.mock('../hooks/useEstateHoldings',()=>({useEstateHoldings:api.holdings}))
@@ -16,7 +17,7 @@ const update=(patch:Partial<OfficialUpdate>={}):OfficialUpdate=>({id:'u1',source
 const price=(patch:Partial<MarketPrice>={}):MarketPrice=>({id:'p1',source_id:'spices-board-prices',crop:'PEPPER',variety:null,grade:'Garbled',market:'Cochin',district:null,state:'Kerala',min_price:null,max_price:null,modal_price:null,average_price:723,unit:'INR/kg',price_date:'2026-10-05',price_kind:'indicative',source_url:'https://www.indianspices.com/',retrieved_at:'2026-10-07T01:00:00Z',...patch})
 const estateStatus: EstateHolderStatus = { holderName: 'Synthetic linked holder', configuredAt: '2026-10-07T01:00:00Z', matches: [{ identity: { villageCode: '2301110012', surveyNumber: '418', surnoc: '*', hissaNumber: '2' }, matchedAcres: 3.25, landCode: 'synthetic-418', lastCheckedAt: '2026-10-07T01:00:00Z' }, { identity: { villageCode: '2301110038', surveyNumber: '67', surnoc: '*', hissaNumber: '3' }, matchedAcres: 3.875, landCode: 'synthetic-67', lastCheckedAt: '2026-10-07T01:00:00Z' }], surveysTotal: 2, surveysChecked: 1, recordsChecked: 2, pending: 1, unavailable: 0, lastCheckedAt: '2026-10-07T01:00:00Z' }
 function connectEstate(status = estateStatus, complete = false) {
-  api.holdings.mockReturnValue({ ...api.holdings(), status, totals: { knownAcres: 7.125, totalAcres: complete ? 7.125 : null, uniqueRecords: 2, unknownCount: 0, overlapCount: 0, coverageComplete: complete }, coverage: complete ? 'All available records checked.' : 'The background check continues.' })
+  api.holdings.mockReturnValue({ ...api.holdings(), status, totals: aggregateMatches(status.matches, complete), coverage: complete ? 'All available records checked.' : 'The background check continues.' })
   api.estateDetails.mockReturnValue({ details: estateFarmDetails(status, []), ready: true })
 }
 beforeEach(()=>{
@@ -68,6 +69,40 @@ describe('Farm Intelligence safe presentation',()=>{
     expect((form.getByLabelText(/Village/) as HTMLInputElement).value).toBe('Hebbasale')
     expect((form.getByLabelText('First block name') as HTMLInputElement).value).toBe('Upper block')
     expect((form.getByRole('checkbox', { name: 'Pepper' }) as HTMLInputElement).checked).toBe(true)
+  })
+  it('shows excluded surveys as zero included acreage while keeping a pending scan and clearing removed saved land', async () => {
+    const snapshot = initial(), saved = snapshot.profile!
+    saved.estate = { ...saved.estate, survey_numbers: ['67/3', '418/2'], total_area: 7.125, cultivated_area: 6, village: 'Hebbasale', latitude: 13, longitude: 75, location_source: { provider: 'KGIS', village_code: '2301110012', survey_number: '418', hissa: '2', surnoc: '*', level: 'hissa', coordinate_method: 'point_inside_polygon', source_url: 'https://kgis.ksrsac.in/test', retrieved_at: '2026-10-07T01:00:00Z' } }
+    saved.insurance[0].currently_insured = true
+    const save = vi.fn().mockResolvedValue(undefined)
+    api.hook.mockReturnValue({ ...api.hook(), snapshot, save })
+    connectEstate({ ...estateStatus, matches: [], excludedMatches: estateStatus.matches })
+    const user = userEvent.setup(); render(<FarmIntelligence userId="owner-a" />)
+    const source = within(screen.getByLabelText('Our Estate details'))
+    expect(source.getByText('0 acres')).toBeTruthy(); expect(source.getByText('No surveys included')).toBeTruthy()
+    expect(source.getByText('Recorded land · so far')).toBeTruthy(); expect(source.getByText('The background check continues.')).toBeTruthy()
+    expect(source.queryByText('Checking records')).toBeNull(); expect(source.queryByText('67/3, 418/2')).toBeNull()
+    await user.click(screen.getByRole('button', { name: 'Edit estate profile' }))
+    const dialog = within(screen.getByRole('dialog'))
+    expect((dialog.getByLabelText('Total estate area') as HTMLInputElement).value).toBe('')
+    expect((dialog.getByLabelText('Latitude (strongly encouraged)') as HTMLInputElement).value).toBe('')
+    expect((dialog.getByLabelText(/Survey numbers/) as HTMLInputElement).value).toBe('')
+    await user.click(dialog.getByRole('button', { name: 'Alerts' }))
+    await user.click(dialog.getByRole('button', { name: 'Save estate profile' }))
+    expect(save).toHaveBeenCalledWith(expect.objectContaining({ estate: expect.objectContaining({ total_area: null, cultivated_area: 6, survey_numbers: [], location_source: null, latitude: null, longitude: null }), blocks: saved.blocks, insurance: saved.insurance }))
+    expect(saved.estate.total_area).toBe(7.125); expect(saved.estate.location_source?.survey_number).toBe('418')
+  })
+  it('distinguishes a complete all-excluded estate from an unconfigured farm', () => {
+    const snapshot = initial(); snapshot.profile = null
+    api.hook.mockReturnValue({ ...api.hook(), snapshot })
+    connectEstate({ ...estateStatus, matches: [], excludedMatches: [], excludedIdentities: estateStatus.matches.map(match => match.identity), pending: 0, surveysChecked: 2 }, true)
+    render(<FarmIntelligence userId="owner-a" />)
+    const source = within(screen.getByLabelText('Our Estate details'))
+    expect(source.getByText('Recorded land')).toBeTruthy(); expect(source.queryByText('Recorded land · so far')).toBeNull()
+    expect(source.getByText('0 acres')).toBeTruthy(); expect(source.getByText('No surveys included')).toBeTruthy()
+    expect(screen.getByText('REGIONAL OVERVIEW')).toBeTruthy()
+    expect(screen.getByRole('form', { name: 'Quick estate setup' })).toBeTruthy()
+    expect(api.hook().save).not.toHaveBeenCalled()
   })
   it('shows unavailable official observations and no estimated claim for every crop',()=>{
     render(<FarmIntelligence userId="owner-a"/>)
