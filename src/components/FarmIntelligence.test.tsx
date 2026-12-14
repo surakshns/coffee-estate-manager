@@ -30,6 +30,18 @@ beforeEach(()=>{
 })
 afterEach(()=>{cleanup();vi.useRealTimers()})
 describe('Farm Intelligence safe presentation',()=>{
+  it('uses manually included land for location while leaving its unverified share unknown', async () => {
+    const snapshot = initial(); snapshot.profile = null
+    api.hook.mockReturnValue({ ...api.hook(), snapshot })
+    connectEstate({ ...estateStatus, matches: [{ ...estateStatus.matches[0], matchedAcres: null, manuallyIncluded: true }], pending: 0, surveysChecked: 2 }, true)
+    const user = userEvent.setup(); render(<FarmIntelligence userId="owner-a" />)
+    const source = within(screen.getByLabelText('Our Estate details'))
+    expect(source.getByText('0 acres')).toBeTruthy()
+    expect(source.getByText('418/2')).toBeTruthy()
+    expect(source.getByText(/Records added by you guide location/)).toBeTruthy()
+    await user.click(screen.getByRole('button', { name: 'Add farm details' }))
+    expect((screen.getByLabelText('Total estate area') as HTMLInputElement).value).toBe('')
+  })
   it('uses Our Estate land facts, notices in both villages and refreshes both data sources', async () => {
     const snapshot = initial(); snapshot.profile!.estate.village = 'Old village'; snapshot.profile!.estate.total_area = 9
     snapshot.updates = ['Hebbasale', 'Devihalli', 'Another village'].map((village, index) => update({ id: `local-${index}`, title: `${village} notice`, village, district: 'Hassan', taluk: 'Sakleshpur' }))

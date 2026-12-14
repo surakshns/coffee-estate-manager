@@ -1,13 +1,13 @@
 import { supabase } from './supabase'
 import type { RtcLookupRequest } from './farmRtcClient'
 
-export type EstateHolderMatch = { identity: RtcLookupRequest; matchedAcres: number | null; landCode: string; lastCheckedAt: string }
+export type EstateHolderMatch = { identity: RtcLookupRequest; matchedAcres: number | null; landCode: string; lastCheckedAt: string; manuallyIncluded?: boolean }
 export type EstateHolderStatus = {
   holderName: string; holderAliases?: string[]; configuredAt: string; matches: EstateHolderMatch[]; excludedMatches?: EstateHolderMatch[]; excludedIdentities?: RtcLookupRequest[]
   surveysTotal: number; surveysChecked: number; recordsChecked: number
   pending: number; unavailable: number; lastCheckedAt: string | null
 }
-type Request = { mode: 'status' } | { mode: 'choose'; identity: RtcLookupRequest; holderName: string } | { mode: 'exclude' | 'restore'; identity: RtcLookupRequest }
+type Request = { mode: 'status' } | { mode: 'choose'; identity: RtcLookupRequest; holderName: string } | { mode: 'exclude' | 'restore' | 'include'; identity: RtcLookupRequest }
 type Invoker = (request: Request, signal: AbortSignal) => Promise<{ data: unknown; error: unknown }>
 const invoke: Invoker = (body, signal) => supabase.functions.invoke('farm-estate-holdings', { body, signal, timeout: 25000 })
 const timestamp = (value: unknown) => typeof value === 'string' && Number.isFinite(Date.parse(value)) && Date.parse(value) <= Date.now() + 300000
@@ -31,7 +31,7 @@ export async function loadEstateHolderStatus(signal: AbortSignal, request: Reque
   if (error) {
     const context = (error as { context?: unknown }).context
     const status = context instanceof Response ? context.status : null
-    throw new Error(status === 401 ? 'Sign in again to open your private estate markers.' : status === 429 ? 'Wait a minute before checking another RTC holder.' : request.mode === 'choose' ? 'This holder could not be verified in the selected RTC. Retry the record and choose its recorded name.' : request.mode === 'exclude' || request.mode === 'restore' ? 'This survey could not be updated. Refresh your estate and try again.' : 'Your private holder markers could not be loaded. Retry to restore your acreage and matches.')
+    throw new Error(status === 401 ? 'Sign in again to open your private estate markers.' : status === 429 ? 'Wait a minute before checking another RTC holder.' : request.mode === 'choose' ? 'This holder could not be verified in the selected RTC. Retry the record and choose its recorded name.' : request.mode === 'include' ? 'This survey could not be added. Check its RTC record and try again.' : request.mode === 'exclude' || request.mode === 'restore' ? 'This survey could not be updated. Refresh your estate and try again.' : 'Your private holder markers could not be loaded. Retry to restore your acreage and matches.')
   }
   if (data === null) return null
   const value = data as EstateHolderStatus
@@ -44,6 +44,7 @@ export async function loadEstateHolderStatus(signal: AbortSignal, request: Reque
     || (value.excludedIdentities !== undefined && (!Array.isArray(value.excludedIdentities) || value.excludedIdentities.length > 10000 || !value.excludedIdentities.every(validIdentity)))
     || [...value.matches, ...(value.excludedMatches ?? [])].some(match => {
       return !validIdentity(match?.identity)
+        || !(match.manuallyIncluded === undefined || typeof match.manuallyIncluded === 'boolean')
         || !safeText(match.landCode, 40) || !timestamp(match.lastCheckedAt)
         || !(match.matchedAcres === null || (typeof match.matchedAcres === 'number' && Number.isFinite(match.matchedAcres) && match.matchedAcres >= 0 && match.matchedAcres <= 10000000))
     })) throw new Error('The private estate matching response could not be verified. Retry your markers.')
@@ -59,5 +60,5 @@ export async function loadEstateHolderStatus(signal: AbortSignal, request: Reque
 }
 
 function copyMatch(match: EstateHolderMatch): EstateHolderMatch {
-  return { identity: copyIdentity(match.identity), matchedAcres: match.matchedAcres, landCode: match.landCode, lastCheckedAt: match.lastCheckedAt }
+  return { identity: copyIdentity(match.identity), matchedAcres: match.matchedAcres, landCode: match.landCode, lastCheckedAt: match.lastCheckedAt, ...(match.manuallyIncluded === undefined ? {} : { manuallyIncluded: match.manuallyIncluded }) }
 }

@@ -12,13 +12,17 @@ const record = { identity } as RtcRecord
 vi.mock('./OurEstate', () => ({ OurEstate: (props: {
   targetName?: string; ownershipLoading: boolean; ownershipStatus: string; ownershipTotalAcres: number;
   ownershipMatches: RtcLookupRequest[]; excludedOwnershipMatches: RtcLookupRequest[]; ownershipSaving: boolean;
+  manuallyIncludedMatches: RtcLookupRequest[];
   onChooseHolder: (record: RtcRecord, name: string) => Promise<void>; onRefreshOwnership: () => void;
   onExcludeOwnership: (identity: RtcLookupRequest) => Promise<void>; onRestoreOwnership: (identity: RtcLookupRequest) => Promise<void>;
+  onIncludeOwnership: (identity: RtcLookupRequest) => Promise<void>;
 }) => <div>
   <span>{props.targetName ?? 'Unconfigured'}</span><span>{props.ownershipStatus}</span><span>{props.ownershipTotalAcres} acres</span>
   <button disabled={props.ownershipLoading} onClick={() => void props.onChooseHolder(record, 'Synthetic holder').catch(() => {})}>Choose holder</button>
   <button onClick={props.onRefreshOwnership}>Refresh status</button>
   <span>{props.ownershipMatches?.length ?? 0} included</span><span>{props.excludedOwnershipMatches?.length ?? 0} removed</span>
+  <span>{props.manuallyIncludedMatches?.length ?? 0} added by you</span>
+  <button disabled={props.ownershipSaving} onClick={() => void props.onIncludeOwnership(identity).catch(() => {})}>Add survey</button>
   <button disabled={props.ownershipSaving} onClick={() => void props.onExcludeOwnership(identity).catch(() => {})}>Remove survey</button>
   <button disabled={props.ownershipSaving} onClick={() => void props.onRestoreOwnership(identity).catch(() => {})}>Restore survey</button>
 </div> }))
@@ -28,6 +32,45 @@ afterEach(() => { cleanup(); vi.useRealTimers() })
 async function settle() { await act(async () => {}) }
 
 describe('Our Estate account workspace', () => {
+  it('saves exact manual inclusion, cancels an old poll and retains unknown acreage', async () => {
+    const empty = { ...status, matches: [] }
+    api.load.mockResolvedValueOnce(empty)
+    render(<OurEstateWorkspace userId="first-account" />); await settle()
+    let finishPoll!: (value: EstateHolderStatus) => void
+    api.load.mockImplementationOnce(() => new Promise(resolve => { finishPoll = resolve }))
+    fireEvent.click(screen.getByText('Refresh status')); await settle()
+    const pollSignal = api.load.mock.calls[1][0] as AbortSignal
+    let finish!: (value: EstateHolderStatus) => void
+    api.load.mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
+    fireEvent.click(screen.getByText('Add survey')); await settle()
+    expect(api.load.mock.calls[2][1]).toEqual({ mode: 'include', identity })
+    expect(pollSignal.aborted).toBe(true)
+    fireEvent.click(screen.getByText('Add survey'))
+    fireEvent(document, new Event('visibilitychange'))
+    await act(async () => { await vi.advanceTimersByTimeAsync(60000) })
+    expect(api.load).toHaveBeenCalledTimes(3)
+    const manual = { ...status, matches: [{ ...status.matches[0], matchedAcres: null, manuallyIncluded: true }] }
+    await act(async () => finish(manual))
+    await act(async () => finishPoll(empty))
+    expect(screen.getByText('1 included')).toBeTruthy(); expect(screen.getByText('1 added by you')).toBeTruthy()
+    expect(screen.getByText('0 acres')).toBeTruthy()
+    expect(screen.getByText(/unverified owned share/)).toBeTruthy()
+    api.load.mockRejectedValueOnce(new Error('Could not save inclusion.'))
+    fireEvent.click(screen.getByText('Add survey')); await settle()
+    expect(screen.getByText('1 included')).toBeTruthy()
+  })
+  it('aborts manual inclusion on account change without sharing its result', async () => {
+    api.load.mockResolvedValueOnce({ ...status, matches: [] })
+    const view = render(<OurEstateWorkspace userId="first-account" />); await settle()
+    let finish!: (value: EstateHolderStatus) => void
+    api.load.mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
+    fireEvent.click(screen.getByText('Add survey')); await settle()
+    const signal = api.load.mock.calls[1][0] as AbortSignal
+    view.rerender(<OurEstateWorkspace userId="second-account" />)
+    expect(signal.aborted).toBe(true)
+    await act(async () => finish({ ...status, matches: [{ ...status.matches[0], manuallyIncluded: true }] }))
+    expect(screen.getByText('Unconfigured')).toBeTruthy(); expect(screen.getByText('0 added by you')).toBeTruthy()
+  })
   it('does not count a potentially overlapping whole record after its Hissa is removed', async () => {
     const whole = { ...status.matches[0], identity: { ...identity, hissaNumber: '*' }, matchedAcres: 6, landCode: 'synthetic-whole' }
     api.load.mockResolvedValueOnce({ ...status, matches: [whole, ...status.matches] })
@@ -103,7 +146,7 @@ describe('Our Estate account workspace', () => {
     render(<OurEstateWorkspace userId="first-account" />); await settle()
     expect(screen.getByText('1.25 acres')).toBeTruthy()
     expect(screen.getByText(/background check continues/)).toBeTruthy()
-    expect(screen.getByText(/1 matching records have an extent/)).toBeTruthy()
+    expect(screen.getByText(/1 included records have an unverified owned share/)).toBeTruthy()
     api.load.mockResolvedValue({ ...status, surveysTotal: 0, surveysChecked: 0, pending: 0 })
     fireEvent.click(screen.getByText('Refresh status')); await settle()
     expect(screen.getByText(/inventory is not yet complete/)).toBeTruthy()

@@ -17,7 +17,7 @@ vi.mock('./FarmParcelDetails', async () => {
   return { FarmParcelDetails: ({ parcel, village, initialRecord, onRecord }: { parcel: SurveyParcel; village: { name: string }; initialRecord?: RtcLookupRequest; onRecord?: (record: RtcRecord | null) => void }) => {
     api.details({ parcel, village, initialRecord })
     useEffect(() => { if (api.record) onRecord?.(api.record) }, [onRecord])
-    return <section aria-label="Selected parcel details">{village.name} · {parcel.survey} · {parcel.hissa ?? 'whole'} · RTC details</section>
+    return <section aria-label="Selected parcel details">{village.name} · {parcel.survey} · {parcel.hissa ?? 'whole'} · RTC details<button onClick={() => onRecord?.(api.record)}>Load test RTC</button><button onClick={() => onRecord?.(null)}>Change test RTC</button></section>
   } }
 })
 const whole: SurveyParcel = { key: '12::', survey: '12', surnoc: null, hissa: null, polygons: [[[[75, 13], [75.01, 13], [75.01, 13.01], [75, 13.01], [75, 13]]]] }
@@ -39,6 +39,78 @@ afterEach(() => { cleanup(); vi.useRealTimers(); vi.unstubAllGlobals(); document
 async function mapsReady() { await waitFor(() => expect(document.querySelector('[data-estate-parcel="2301110012:whole_survey:12::"]')).toBeTruthy()) }
 
 describe('Our Estate map', () => {
+  it('adds only the loaded exact RTC Hissa from a whole survey and colours its outline', async () => {
+    const identity: RtcLookupRequest = { villageCode: '2301110012', surveyNumber: '12', surnoc: '*', hissaNumber: '1A' }
+    api.record = { identity, owners: [] } as unknown as RtcRecord
+    const include = vi.fn(), user = userEvent.setup()
+    function ManagedEstate() {
+      const [matches, setMatches] = useState<RtcLookupRequest[]>([])
+      return <OurEstate userId="synthetic-user" targetName="Synthetic holder" ownershipMatches={matches} manuallyIncludedMatches={matches}
+        onIncludeOwnership={async value => { include(value); setMatches([value]) }} onExcludeOwnership={async () => {}} />
+    }
+    render(<ManagedEstate />); await mapsReady()
+    fireEvent.click(document.querySelector('path[data-estate-parcel="2301110012:whole_survey:12::"]')!)
+    expect(screen.getByLabelText('Add selected estate record').textContent).toContain('Survey 12 / 1A')
+    await user.click(screen.getByRole('button', { name: 'Mark as our estate' }))
+    expect(include).toHaveBeenCalledExactlyOnceWith(identity)
+    expect(document.querySelector('path[data-estate-parcel="2301110012:hissa:12:*:1A"]')!.classList.contains('oe-holding')).toBe(true)
+    expect(document.querySelector('path[data-estate-parcel="2301110012:whole_survey:12::"]')!.classList.contains('oe-holding')).toBe(false)
+    expect(screen.getByRole('button', { name: 'Remove survey 12 / 1A from our estate' })).toBeTruthy()
+    expect(screen.queryByRole('button', { name: 'Mark as our estate' })).toBeNull()
+    expect(screen.getByText(/Includes records added by you/)).toBeTruthy()
+    expect(screen.queryByText(/Recorded holder match/)).toBeNull()
+  })
+  it('requires a loaded RTC, clears the add action during RTC changes and rejects a stale different survey', async () => {
+    const identity: RtcLookupRequest = { villageCode: '2301110012', surveyNumber: '12', surnoc: '*', hissaNumber: '1A' }
+    const include = vi.fn(), user = userEvent.setup()
+    render(<OurEstate userId="synthetic-user" targetName="Synthetic holder" onIncludeOwnership={include} />); await mapsReady()
+    fireEvent.click(document.querySelector('path[data-estate-parcel="2301110012:whole_survey:12::"]')!)
+    expect((screen.getByRole('button', { name: 'Mark as our estate' }) as HTMLButtonElement).disabled).toBe(true)
+    api.record = { identity, owners: [] } as unknown as RtcRecord
+    await user.click(screen.getByRole('button', { name: 'Load test RTC' }))
+    expect((screen.getByRole('button', { name: 'Mark as our estate' }) as HTMLButtonElement).disabled).toBe(false)
+    await user.click(screen.getByRole('button', { name: 'Change test RTC' }))
+    expect((screen.getByRole('button', { name: 'Mark as our estate' }) as HTMLButtonElement).disabled).toBe(true)
+    fireEvent.click(document.querySelector('path[data-estate-parcel="2301110038:whole_survey:45::"]')!)
+    expect((screen.getByRole('button', { name: 'Mark as our estate' }) as HTMLButtonElement).disabled).toBe(true)
+    expect(include).not.toHaveBeenCalled()
+  })
+  it('rejects a loaded sibling RTC when an exact mapped Hissa is selected', async () => {
+    api.record = { identity: { villageCode: '2301110012', surveyNumber: '12', surnoc: '*', hissaNumber: '9' }, owners: [] } as unknown as RtcRecord
+    render(<OurEstate userId="synthetic-user" targetName="Synthetic holder" onIncludeOwnership={vi.fn()} />); await mapsReady()
+    fireEvent.click(document.querySelector('path[data-estate-parcel="2301110012:hissa:12:*:1A"]')!)
+    expect((screen.getByRole('button', { name: 'Mark as our estate' }) as HTMLButtonElement).disabled).toBe(true)
+  })
+  it('retains the map on failed inclusion and prevents repeated changes while saving', async () => {
+    const identity: RtcLookupRequest = { villageCode: '2301110038', surveyNumber: '45', surnoc: '*', hissaNumber: '9' }
+    api.record = { identity, owners: [] } as unknown as RtcRecord
+    let fail!: (error: Error) => void
+    const include = vi.fn(() => new Promise<void>((_, reject) => { fail = reject })), user = userEvent.setup()
+    render(<OurEstate userId="synthetic-user" targetName="Synthetic holder" onIncludeOwnership={include} />); await mapsReady()
+    fireEvent.click(document.querySelector('path[data-estate-parcel="2301110038:whole_survey:45::"]')!)
+    await user.click(screen.getByRole('button', { name: 'Mark as our estate' }))
+    expect((screen.getByRole('button', { name: 'Saving…' }) as HTMLButtonElement).disabled).toBe(true)
+    expect(document.querySelector('.oe-approximate-marker')).toBeNull()
+    await act(async () => fail(new Error('Unable to add this RTC.')))
+    expect(screen.getByRole('alert').textContent).toContain('Unable to add this RTC.')
+    expect((screen.getByRole('button', { name: 'Mark as our estate' }) as HTMLButtonElement).disabled).toBe(false)
+    expect(include).toHaveBeenCalledExactlyOnceWith(identity)
+  })
+  it('marks an unmapped Hissa approximately without claiming its parent outline', async () => {
+    const identity: RtcLookupRequest = { villageCode: '2301110038', surveyNumber: '45', surnoc: '*', hissaNumber: '9' }
+    api.record = { identity, owners: [] } as unknown as RtcRecord
+    const user = userEvent.setup()
+    function ManagedEstate() {
+      const [matches, setMatches] = useState<RtcLookupRequest[]>([])
+      return <OurEstate userId="synthetic-user" targetName="Synthetic holder" ownershipMatches={matches} manuallyIncludedMatches={matches} excludedOwnershipMatches={[identity]}
+        onIncludeOwnership={async value => setMatches([value])} />
+    }
+    render(<ManagedEstate />); await mapsReady()
+    fireEvent.click(document.querySelector('path[data-estate-parcel="2301110038:whole_survey:45::"]')!)
+    await user.click(screen.getByRole('button', { name: 'Mark as our estate' }))
+    expect(document.querySelector('.oe-approximate-marker')).toBeTruthy()
+    expect(document.querySelector('path[data-estate-parcel="2301110038:whole_survey:45::"]')!.classList.contains('oe-holding')).toBe(false)
+  })
   it('removes the chosen Hissa from the green map and acreage and lets it be restored', async () => {
     const identity = { villageCode: '2301110012', surveyNumber: '12', surnoc: '*', hissaNumber: '1A' }
     const remove = vi.fn(), restore = vi.fn(), user = userEvent.setup()
@@ -54,14 +126,14 @@ describe('Our Estate map', () => {
     expect(remove).toHaveBeenCalledWith(identity)
     expect(path.classList.contains('oe-holding')).toBe(false)
     expect(document.querySelector('.oe-holder-marker')).toBeNull()
-    expect(screen.getByLabelText('Matching holder recorded acreage').textContent).toContain('0 acres')
+    expect(screen.getByLabelText('Estate recorded acreage').textContent).toContain('0 acres')
     expect(screen.getByText('No surveys are currently included in our estate.')).toBeTruthy()
     expect(screen.queryByRole('complementary', { name: 'Selected estate parcel' })).toBeNull()
     await user.click(screen.getByText('Removed surveys (1)'))
     await user.click(screen.getByRole('button', { name: 'Restore survey 12 / 1A to our estate' }))
     expect(restore).toHaveBeenCalledWith(identity)
     expect(path.classList.contains('oe-holding')).toBe(true)
-    expect(screen.getByLabelText('Matching holder recorded acreage').textContent).toContain('4.25 acres')
+    expect(screen.getByLabelText('Estate recorded acreage').textContent).toContain('4.25 acres')
   })
   it('removes one unmapped Hissa while retaining a sibling on the same whole-survey marker', async () => {
     const first = { villageCode: '2301110038', surveyNumber: '45', surnoc: '*', hissaNumber: '9' }
@@ -108,14 +180,14 @@ describe('Our Estate map', () => {
     const { unmount } = render(<OurEstate userId="synthetic-user" targetName="Synthetic holder" ownershipTotalAcres={4.25} ownershipRecordCount={2} onExit={exit} onOpenMenu={menu} />)
     await mapsReady()
     expect(document.body.style.overflow).toBe('hidden')
-    expect(screen.queryByLabelText('Matching holder recorded acreage')).toBeNull()
+    expect(screen.queryByLabelText('Estate recorded acreage')).toBeNull()
     expect(screen.queryByText(/4.25/)).toBeNull()
     expect(screen.queryByText(/2 RTC entries/)).toBeNull()
     expect(document.querySelector('.oe-map-footer')).toBeNull()
     await user.click(screen.getByRole('button', { name: /Synthetic holder/ }))
-    expect(screen.getByLabelText('Matching holder recorded acreage').textContent).toContain('4.25 acres')
+    expect(screen.getByLabelText('Estate recorded acreage').textContent).toContain('4.25 acres')
     await user.click(screen.getByRole('button', { name: /Synthetic holder/ }))
-    expect(screen.queryByLabelText('Matching holder recorded acreage')).toBeNull()
+    expect(screen.queryByLabelText('Estate recorded acreage')).toBeNull()
     await user.click(screen.getByRole('button', { name: 'Open estate navigation' }))
     expect(menu).toHaveBeenCalledOnce()
     await user.click(screen.getByRole('button', { name: 'Back to estate dashboard' }))
@@ -139,7 +211,7 @@ describe('Our Estate map', () => {
     expect(screen.getByRole('complementary', { name: 'Selected estate parcel' }).textContent).not.toContain('4.25')
     expect(document.querySelector('.oe-selected-label')?.textContent).toBe('12 / 1A')
     await user.click(screen.getByRole('button', { name: /Synthetic holder/ }))
-    expect(screen.getByLabelText('Matching holder recorded acreage').textContent).toContain('4.25 acres')
+    expect(screen.getByLabelText('Estate recorded acreage').textContent).toContain('4.25 acres')
     expect(screen.queryByRole('complementary', { name: 'Selected estate parcel' })).toBeNull()
     await user.click(screen.getByRole('button', { name: 'Focus my estate' }))
     expect(screen.queryByRole('complementary', { name: 'Selected estate parcel' })).toBeNull()
@@ -292,7 +364,7 @@ describe('Our Estate map', () => {
     render(<OurEstate userId="synthetic-user" targetName="Synthetic holder" ownershipTotalAcres={4.25} ownershipRecordCount={2} ownershipStatus="Only the currently checked records are included." />)
     await mapsReady()
     await user.click(screen.getByRole('button', { name: /Synthetic holder/ }))
-    const total = screen.getByLabelText('Matching holder recorded acreage')
+    const total = screen.getByLabelText('Estate recorded acreage')
     expect(total.textContent).toContain('4.25 acres')
     expect(total.textContent).toContain('2 RTC entries')
     expect(total.textContent).toContain('separate from whole-survey outline area')

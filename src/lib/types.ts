@@ -32,6 +32,7 @@ export interface WorkerLoan {
 export interface LabourDailyRate {
   id: Id
   rate_year: number
+  effective_from?: string
   daily_rate: number
 }
 

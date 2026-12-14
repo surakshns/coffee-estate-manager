@@ -2,13 +2,14 @@ import { useRef, useState } from 'react'
 import { downloadCsv, parseCsv } from '../lib/csv'
 import { prepareImport, type ImportPlan } from '../lib/backupImport'
 import { estateToday } from '../lib/estateDates'
+import { rateEffectiveFrom } from '../lib/labourRates'
 import { errorMessage } from '../lib/errors'
 import { supabase } from '../lib/supabase'
 import type { Dataset, EstateData } from '../lib/types'
 import { Notice, PageHeading, Sheet } from './Workspace'
 
 const datasets: { key: Dataset; label: string }[] = [
-  { key: 'workers', label: 'Workers' }, { key: 'labourRates', label: 'Yearly daily pay rates' }, { key: 'weeklyPayments', label: 'Weekly payments' }, { key: 'workerLoans', label: 'Worker loans' }, { key: 'categories', label: 'Expense categories' }, { key: 'expenses', label: 'Expenses' }, { key: 'prices', label: 'Coffee prices' }, { key: 'monthlyGuideEntries', label: 'Coffee estate guide notes' }, { key: 'production', label: 'Production' }, { key: 'sales', label: 'Sales' }
+  { key: 'workers', label: 'Workers' }, { key: 'labourRates', label: 'Daily pay rate history' }, { key: 'weeklyPayments', label: 'Weekly payments' }, { key: 'workerLoans', label: 'Worker loans' }, { key: 'categories', label: 'Expense categories' }, { key: 'expenses', label: 'Expenses' }, { key: 'prices', label: 'Coffee prices' }, { key: 'monthlyGuideEntries', label: 'Coffee estate guide notes' }, { key: 'production', label: 'Production' }, { key: 'sales', label: 'Sales' }
 ]
 type Preview = { dataset: Dataset; fileName: string; source: Record<string, string>[]; plan: ImportPlan }
 
@@ -21,6 +22,7 @@ export function Backup({ data, refresh }: { data: EstateData; refresh: () => Pro
   const busyRef = useRef(false)
   const fileInput = useRef<HTMLInputElement>(null)
   const exportRows = (key: Dataset) => {
+    if (key === 'labourRates') return data.labourRates.map(rate => ({ effective_from: rateEffectiveFrom(rate), rate_year: rate.rate_year, daily_rate: rate.daily_rate }))
     if (key === 'weeklyPayments') return data.weeklyPayments.map((item) => ({ week_start: item.week_start, amount: item.amount, days_worked: item.days_worked ?? '', daily_rate: item.daily_rate ?? '', loan_deduction: item.loan_deduction ?? 0, excluded: item.excluded ?? false, worker_name: data.workers.find((worker) => worker.id === item.worker_id)?.name ?? '' }))
     if (key === 'workerLoans') return data.workerLoans.map((item) => ({ loan_date: item.loan_date, worker_name: data.workers.find((worker) => worker.id === item.worker_id)?.name ?? '', kind: item.kind, amount: item.amount, notes: item.notes }))
     if (key === 'expenses') return data.expenses.map((item) => ({ expense_date: item.expense_date, category: item.expense_categories?.name ?? '', description: item.description, amount: item.amount }))
@@ -70,7 +72,7 @@ export function Backup({ data, refresh }: { data: EstateData; refresh: () => Pro
       <div className="backup-import-controls"><label className="label">Record type<select className="field" value={dataset} disabled={busy} onChange={event => { setDataset(event.target.value as Dataset); setError('') }}>{datasets.map(item => <option key={item.key} value={item.key}>{item.label}</option>)}</select></label>
       <input className="hidden" ref={fileInput} type="file" accept=".csv,text/csv" disabled={busy} onChange={event => { const file = event.target.files?.[0]; if (file) void reviewFile(file); event.target.value = '' }} />
       <button className="button-primary" disabled={busy} onClick={() => fileInput.current?.click()}>{busy ? 'Reading CSV…' : 'Choose CSV to review'}</button></div>
-      <p className="section-detail">Workers and categories with matching names, weekly payments for the same worker and date, and yearly rates update existing records. Other record types add rows; importing the same file twice adds duplicates.</p>
+      <p className="section-detail">Workers and categories with matching names, weekly payments for the same worker and date, and pay rates with the same effective date update existing records. Older yearly rate CSVs start on 1 January of that year. Other record types add rows; importing the same file twice adds duplicates.</p>
     </section>
     <Sheet open={!!preview} title="Review import" busy={busy} onClose={() => { setPreview(null); setError('') }} wide>
       {preview && <div className="workspace-form"><Notice error>{error}</Notice><p className="import-file-name">{preview.fileName}</p><div className="import-summary"><strong>{preview.plan.rows.length.toLocaleString()} records</strong><span>{datasets.find(item => item.key === preview.dataset)?.label}</span><span>{preview.plan.replacements ? `${preview.plan.replacements} existing records will be updated.` : 'These records will be added.'}</span></div>

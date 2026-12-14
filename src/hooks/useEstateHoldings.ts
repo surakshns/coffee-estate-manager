@@ -28,9 +28,9 @@ export function useEstateHoldings(userId: string) {
   const totals = useMemo(() => aggregateMatches(status?.matches ?? [], coverageComplete, status?.excludedIdentities ?? status?.excludedMatches?.map(match => match.identity) ?? []), [status, coverageComplete])
   let coverage = status ? `${status.recordsChecked} RTC records checked across ${status.surveysChecked} of ${status.surveysTotal} mapped surveys. ` : ''
   if (status) coverage += status.pending ? 'The background check continues while you are away. Acreage and markers currently include the matches found so far.' : status.unavailable ? `${status.unavailable} lookups could not be verified. Acreage is limited to the records checked successfully.` : coverageComplete ? 'All available RTC options for the mapped surveys have been checked.' : 'The mapped survey inventory is not yet complete.'
-  if (totals.unknownCount > totals.overlapCount) coverage += ` ${totals.unknownCount - totals.overlapCount} matching records have an extent that cannot yet be converted reliably and are excluded from the measured acreage.`
+  if (totals.unknownCount > totals.overlapCount) coverage += ` ${totals.unknownCount - totals.overlapCount} included records have an unverified owned share or an extent that cannot yet be converted reliably and are excluded from the measured acreage.`
   if (totals.overlapCount) coverage += ' Whole-survey records that may overlap subdivisions are excluded from the acreage.'
-  const mutate = useCallback(async (request: { mode: 'choose'; identity: RtcLookupRequest; holderName: string } | { mode: 'exclude' | 'restore'; identity: RtcLookupRequest }) => {
+  const mutate = useCallback(async (request: { mode: 'choose'; identity: RtcLookupRequest; holderName: string } | { mode: 'include' | 'exclude' | 'restore'; identity: RtcLookupRequest }) => {
     if (mutationController.current) throw new Error('An estate change is already being saved.')
     controller.current?.abort()
     const pending = new AbortController(); mutationController.current = pending
@@ -48,8 +48,9 @@ export function useEstateHoldings(userId: string) {
     }
   }, [userId])
   const choose = useCallback((record: RtcRecord, holderName: string) => mutate({ mode: 'choose', identity: record.identity, holderName }), [mutate])
+  const include = useCallback((identity: RtcLookupRequest) => mutate({ mode: 'include', identity }), [mutate])
   const exclude = useCallback((identity: RtcLookupRequest) => mutate({ mode: 'exclude', identity }), [mutate])
   const restore = useCallback((identity: RtcLookupRequest) => mutate({ mode: 'restore', identity }), [mutate])
   const loadedRecord = useCallback(() => { if (status?.holderName) void refresh() }, [status?.holderName, refresh])
-  return { status, loading, ready, mutating, error, totals, coverage, refresh, choose, exclude, restore, loadedRecord }
+  return { status, loading, ready, mutating, error, totals, coverage, refresh, choose, include, exclude, restore, loadedRecord }
 }

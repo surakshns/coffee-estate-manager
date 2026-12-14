@@ -13,6 +13,7 @@ import { MobileLoanDeductionEditor } from './MobileLoanDeductionEditor'
 import { WEEKLY_REPAYMENT_NOTE, workerLoanAccounts } from '../lib/labourLoans'
 import { loanDeductionSuggestions } from '../lib/repaymentSuggestions'
 import { estateToday } from '../lib/estateDates'
+import { dailyRateHistory, dailyRateOn, validRateDate } from '../lib/labourRates'
 import { reminderScheduleLabel, type ReminderSchedule } from '../lib/advanceReminders'
 import './labour.css'
 
@@ -28,6 +29,7 @@ const formattedAmount = (value: string) => {
 }
 const monthName = (monthIndex: number) => new Intl.DateTimeFormat('en-IN', { month: 'long' }).format(new Date(2026, monthIndex, 1))
 const friendlyDate = (date: string) => new Intl.DateTimeFormat('en-IN', { weekday: 'long', day: 'numeric', month: 'short' }).format(new Date(`${date}T12:00:00`))
+const rateDateLabel = (date: string) => new Intl.DateTimeFormat('en-IN', { day: 'numeric', month: 'short', year: 'numeric' }).format(new Date(`${date}T12:00:00Z`))
 const shortDate = (date: string) => new Intl.DateTimeFormat('en-IN', { day: 'numeric', month: 'short' }).format(new Date(`${date}T12:00:00`))
 const today = () => estateToday()
 const preferredWednesday = (year: number, month: number) => {
@@ -71,6 +73,7 @@ export function Labour({ data, year, refresh, onYearChange, initialAdvanceDate, 
   const [loanForm, setLoanForm] = useState(emptyLoan)
   const [deletingLoan, setDeletingLoan] = useState<WorkerLoan | null>(null)
   const [rateInput, setRateInput] = useState('450')
+  const [rateEffectiveDate, setRateEffectiveDate] = useState(() => initialWeek ?? preferredWednesday(year, initialMonth))
   const [message, setMessage] = useState('')
   const [messageError, setMessageError] = useState(false)
   const [busy, setBusy] = useState('')
@@ -91,10 +94,12 @@ export function Labour({ data, year, refresh, onYearChange, initialAdvanceDate, 
     totals[key] = (totals[key] ?? 0) + Number(loan.amount)
     return totals
   }, {}), [data.workerLoans])
-  const annualRate = Number(data.labourRates.find((rate) => rate.rate_year === year)?.daily_rate ?? 450)
+  const weekRate = dailyRateOn(data.labourRates, openWednesday)
+  const rateForEffectiveDate = dailyRateOn(data.labourRates, rateEffectiveDate)
+  const rateHistory = useMemo(() => dailyRateHistory(data.labourRates), [data.labourRates])
   const totalLoanBalance = loanAccounts.reduce((total, account) => total + Math.max(0, account.balance), 0)
   const paymentWorkers = workersForPaymentDate(data.workers, data.weeklyPayments, openWednesday)
-  const rateForWorker = (worker: Worker) => Number(data.weeklyPayments.find((payment) => payment.worker_id === worker.id && payment.week_start === openWednesday)?.daily_rate ?? annualRate)
+  const rateForWorker = (worker: Worker) => Number(data.weeklyPayments.find((payment) => payment.worker_id === worker.id && payment.week_start === openWednesday)?.daily_rate ?? weekRate)
   const grossForWorker = (worker: Worker) => {
     if (removed[worker.id]) return 0
     const saved = data.weeklyPayments.find((payment) => payment.worker_id === worker.id && payment.week_start === openWednesday)
@@ -116,7 +121,7 @@ export function Labour({ data, year, refresh, onYearChange, initialAdvanceDate, 
   const savedWeeklyWorkingDays = data.weeklyPayments
     .filter(payment => payment.week_start === openWednesday && !payment.excluded)
     .reduce((sum, payment) => {
-      const rate = Number(payment.daily_rate ?? annualRate)
+      const rate = Number(payment.daily_rate ?? weekRate)
       const days = payment.days_worked ?? (rate > 0 ? Math.round(Number(payment.amount) / rate * 10) / 10 : 0)
       return sum + Number(days)
     }, 0)
@@ -154,8 +159,8 @@ export function Labour({ data, year, refresh, onYearChange, initialAdvanceDate, 
   }, [year, openMonth])
 
   useEffect(() => {
-    setRateInput(formattedAmount(String(annualRate)))
-  }, [annualRate, year])
+    setRateInput(formattedAmount(String(rateForEffectiveDate)))
+  }, [rateForEffectiveDate, rateEffectiveDate])
 
   useEffect(() => {
     // Keep an unfinished payment sheet when team or loan data refreshes.
@@ -165,7 +170,7 @@ export function Labour({ data, year, refresh, onYearChange, initialAdvanceDate, 
     const nextRepayments: Record<string, string> = {}
     workersForPaymentDate(data.workers, data.weeklyPayments, openWednesday).forEach((worker) => {
       const historical = data.weeklyPayments.find((payment) => payment.worker_id === worker.id && payment.week_start === openWednesday)
-      const rate = Number(historical?.daily_rate ?? annualRate)
+      const rate = Number(historical?.daily_rate ?? weekRate)
       const savedDays = historical?.days_worked
       const derivedDays = savedDays ?? (historical ? (rate > 0 ? Number(historical.amount) / rate : 0) : worker.default_days_worked ?? 5)
       nextDays[worker.id] = String(Math.round(derivedDays * 10) / 10)
@@ -176,7 +181,7 @@ export function Labour({ data, year, refresh, onYearChange, initialAdvanceDate, 
     setDaysWorked(nextDays)
     setRemoved(nextRemoved)
     setRepayments(nextRepayments)
-  }, [data.workers, data.weeklyPayments, openWednesday, annualRate, dirtyDraft, recordedRepaymentsByWeek, editingWeek])
+  }, [data.workers, data.weeklyPayments, openWednesday, weekRate, dirtyDraft, recordedRepaymentsByWeek, editingWeek])
 
   useEffect(() => {
     // Open once, after the selected week's draft has been filled from its records.
@@ -293,7 +298,7 @@ export function Labour({ data, year, refresh, onYearChange, initialAdvanceDate, 
     if (!workerName.trim()) { notify('Enter the worker’s name.', true); return }
     if (!Number.isInteger(Number(workerDays)) || Number(workerDays) < 0 || Number(workerDays) > 6) { notify('Choose default working days from 0 to 6.', true); return }
     await runAction('worker', async () => {
-      const payload = { name: workerName.trim(), default_days_worked: Number(workerDays), default_weekly_amount: Number(workerDays) * annualRate, active: workerActive }
+      const payload = { name: workerName.trim(), default_days_worked: Number(workerDays), default_weekly_amount: Number(workerDays) * weekRate, active: workerActive }
       const request = editing ? supabase.from('workers').update(payload).eq('id', editing.id) : supabase.from('workers').insert(payload)
       const { error } = await request
       if (error) { notify(error.message, true); return }
@@ -324,10 +329,11 @@ export function Labour({ data, year, refresh, onYearChange, initialAdvanceDate, 
   async function saveDailyRate(event: FormEvent) {
     event.preventDefault()
     const dailyRate = asNumber(rateInput)
-    if (!Number.isFinite(dailyRate) || dailyRate <= 0) { notify('Enter a daily pay rate greater than zero.', true); return }
+    if (!validRateDate(rateEffectiveDate)) { notify('Choose an effective date between 2000 and 2200.', true); return }
+    if (!Number.isFinite(dailyRate) || dailyRate <= 0 || dailyRate > 9999999999.99) { notify('Enter a daily pay rate greater than zero.', true); return }
     await runAction('rate', async () => {
-      const { error } = await supabase.from('labour_daily_rates').upsert({ rate_year: year, daily_rate: dailyRate }, { onConflict: 'user_id,rate_year' })
-      notify(error ? error.message : `Daily pay rate for ${year} saved as ${money(dailyRate)}.`, !!error)
+      const { error } = await supabase.from('labour_daily_rates').upsert({ effective_from: rateEffectiveDate, rate_year: Number(rateEffectiveDate.slice(0, 4)), daily_rate: dailyRate }, { onConflict: 'user_id,effective_from' })
+      notify(error ? error.message : `Daily pay rate from ${rateDateLabel(rateEffectiveDate)} saved as ${money(dailyRate)}. Saved weekly payments keep their recorded rate.`, !!error)
       if (!error) await refresh()
     })
   }
@@ -429,15 +435,15 @@ export function Labour({ data, year, refresh, onYearChange, initialAdvanceDate, 
 
     {view === 'loans' && <LabourLoans data={data} busy={!!busy} onRecord={openLoan} onDelete={setDeletingLoan} onEditWeek={viewLoanWeek} />}
 
-    {view === 'workers' && <div className="labour-management-grid"><div className="section-heading"><p className="section-caption">Daily pay · {money(annualRate)}</p><button className="button-secondary" onClick={() => { setMessage(''); setEditor('rate') }}><Settings2 size={17} />Pay rate</button></div>
+    {view === 'workers' && <div className="labour-management-grid"><div className="section-heading"><p className="section-caption">Daily pay · {money(weekRate)} for {shortDate(openWednesday)}</p><button className="button-secondary" disabled={!!busy} onClick={() => { setRateEffectiveDate(openWednesday); setRateInput(formattedAmount(String(weekRate))); setMessage(''); setEditor('rate') }}><Settings2 size={17} />Pay rate</button></div>
       <div className="labour-panel"><div className="labour-section-heading"><div><h2>Your workers</h2><p>{activeCount} active · {data.workers.length} total</p></div></div><div className="labour-team-list">{data.workers.length ? data.workers.map((worker) => <article key={worker.id}><div className="labour-record-heading"><div><h3>{worker.name}</h3><p>{worker.default_days_worked ?? 5} default days per week</p></div><span className={`labour-status ${worker.active ? 'is-saved' : ''}`}>{worker.active ? 'Active' : 'Inactive'}</span></div><div className="labour-worker-actions"><button type="button" className="button-secondary" disabled={!!busy} aria-label={`Edit ${worker.name}`} onClick={() => startEditing(worker)}>Edit details</button><details><summary aria-label={`More options for ${worker.name}`}>More</summary><button type="button" className="labour-text-danger" disabled={!!busy} onClick={() => setDeleting(worker)}>Delete worker & records</button></details></div></article>) : <EmptyRecord>Your team will appear here when you add a worker.</EmptyRecord>}</div><p className="labour-footnote">To stop future payments while keeping history, edit a worker and set their status to inactive.</p></div>
     </div>}
 
     <Sheet open={!!editor} title={editor === 'worker' ? editing ? 'Edit worker' : 'Add worker' : editor === 'loan' ? 'Advance or repayment' : 'Daily pay rate'} busy={!!busy} onClose={() => setEditor(null)}>
       <Notice error={messageError}>{message}</Notice>
-      {editor === 'worker' && (<form className="labour-panel labour-form" onSubmit={(event) => void saveWorkerProfile(event)}><p className="labour-step">Your team</p><h2>{editing ? `Edit ${editing.name}` : 'Add a worker'}</h2><p>{editing ? 'Update their details or make them inactive when they leave.' : 'Choose their usual number of working days. You can change it for any week.'}</p><label className="label">Worker name<input className="field" value={workerName} onChange={(event) => setWorkerName(event.target.value)} required autoComplete="off" placeholder="Enter full name" /></label><label className="label">Default working days<select className="field" value={workerDays} onChange={(event) => setWorkerDays(event.target.value)}>{Array.from({ length: 7 }, (_, day) => <option key={day} value={day}>{day} {day === 1 ? 'day' : 'days'}</option>)}</select></label><p>{workerDays} days × {money(annualRate)} = {money(Number(workerDays) * annualRate)} before deductions.</p>{editing && <label className="label">Worker status<select className="field" value={workerActive ? 'active' : 'inactive'} onChange={(event) => setWorkerActive(event.target.value === 'active')}><option value="active">Active — include in weekly payments</option><option value="inactive">Inactive — keep past records only</option></select></label>}<div className="labour-form-actions"><button className="button-primary" disabled={!!busy}>{busy === 'worker' ? 'Saving worker…' : editing ? 'Save worker details' : 'Add worker'}</button>{editing && <button type="button" className="button-secondary" disabled={!!busy} onClick={() => { setEditing(null); setWorkerName(''); setWorkerDays('5'); setWorkerActive(true); setEditor(null) }}>Cancel editing</button>}</div></form>)}
+      {editor === 'worker' && (<form className="labour-panel labour-form" onSubmit={(event) => void saveWorkerProfile(event)}><p className="labour-step">Your team</p><h2>{editing ? `Edit ${editing.name}` : 'Add a worker'}</h2><p>{editing ? 'Update their details or make them inactive when they leave.' : 'Choose their usual number of working days. You can change it for any week.'}</p><label className="label">Worker name<input className="field" value={workerName} onChange={(event) => setWorkerName(event.target.value)} required autoComplete="off" placeholder="Enter full name" /></label><label className="label">Default working days<select className="field" value={workerDays} onChange={(event) => setWorkerDays(event.target.value)}>{Array.from({ length: 7 }, (_, day) => <option key={day} value={day}>{day} {day === 1 ? 'day' : 'days'}</option>)}</select></label><p>{workerDays} days × {money(weekRate)} = {money(Number(workerDays) * weekRate)} before deductions.</p>{editing && <label className="label">Worker status<select className="field" value={workerActive ? 'active' : 'inactive'} onChange={(event) => setWorkerActive(event.target.value === 'active')}><option value="active">Active — include in weekly payments</option><option value="inactive">Inactive — keep past records only</option></select></label>}<div className="labour-form-actions"><button className="button-primary" disabled={!!busy}>{busy === 'worker' ? 'Saving worker…' : editing ? 'Save worker details' : 'Add worker'}</button>{editing && <button type="button" className="button-secondary" disabled={!!busy} onClick={() => { setEditing(null); setWorkerName(''); setWorkerDays('5'); setWorkerActive(true); setEditor(null) }}>Cancel editing</button>}</div></form>)}
       {editor === 'loan' && (<form className="labour-panel labour-form" onSubmit={(event) => void saveLoan(event)}><p className="labour-step">Individual loans</p><h2>Record an advance or repayment</h2><p>For money connected to one worker.</p><label className="label">Worker<select className="field" value={loanForm.worker_id} onChange={(event) => setLoanForm({ ...loanForm, worker_id: event.target.value })} required><option value="">Choose a worker</option>{data.workers.map((worker) => <option key={worker.id} value={worker.id}>{worker.name}{worker.active ? '' : ' (inactive)'}</option>)}</select></label><label className="label">What are you recording?<select className="field" value={loanForm.kind} onChange={(event) => setLoanForm({ ...loanForm, kind: event.target.value as 'advance' | 'repayment' })}><option value="advance">Advance given to worker</option><option value="repayment">Repayment received from worker</option></select></label><div className="labour-form-pair"><label className="label">Date<input className="field" type="date" value={loanForm.loan_date} onChange={(event) => setLoanForm({ ...loanForm, loan_date: event.target.value })} required /></label><label className="label">Amount (₹)<input className="field" type="text" inputMode="decimal" value={loanForm.amount} onChange={(event) => setLoanForm({ ...loanForm, amount: formattedAmount(event.target.value) })} required placeholder="0" /></label></div><label className="label">Notes <span className="labour-optional">(optional)</span><input className="field" value={loanForm.notes} onChange={(event) => setLoanForm({ ...loanForm, notes: event.target.value })} placeholder="e.g. Festival advance" /></label><button className="button-primary" disabled={!!busy || !data.workers.length}>{busy === 'loan' ? 'Saving record…' : `Save ${loanForm.kind === 'advance' ? 'advance' : 'repayment'}`}</button>{!data.workers.length && <p>Add a worker in Manage workers first.</p>}</form>)}
-      {editor === 'rate' && (<form className="labour-panel labour-form labour-rate-panel" onSubmit={(event) => void saveDailyRate(event)}><p className="labour-step">Yearly setting</p><h2>Daily pay rate for {year}</h2><p>This is used when you enter days worked. Saved weeks keep the rate used on that date.</p><label className="label">Pay per day (₹)<input className="field" type="text" inputMode="decimal" value={rateInput} onChange={(event) => setRateInput(formattedAmount(event.target.value))} required placeholder="450" /></label><button className="button-primary" disabled={!!busy}>{busy === 'rate' ? 'Saving rate…' : `Save ${year} rate`}</button></form>)}
+      {editor === 'rate' && <><form className="labour-panel labour-form labour-rate-panel" onSubmit={(event) => void saveDailyRate(event)}><p className="labour-step">Pay rate history</p><h2>Daily pay rate</h2><p>A rate applies from its effective date until the next change, including future years. Each weekly payment uses the rate in force on its Wednesday payment date. Saved weeks keep their recorded rate.</p><label className="label">Effective from<input className="field" type="date" min="2000-01-01" max="2200-12-31" value={rateEffectiveDate} onChange={event => setRateEffectiveDate(event.target.value)} required /></label><label className="label">Pay per day (₹)<input className="field" type="text" inputMode="decimal" value={rateInput} onChange={(event) => setRateInput(formattedAmount(event.target.value))} required placeholder="450" /></label>{rateHistory.some(rate => rate.effective_from === rateEffectiveDate) && <p>This updates the rate starting on {rateDateLabel(rateEffectiveDate)}. Other change dates and saved weekly payments stay as recorded.</p>}<button className="button-primary" disabled={!!busy}>{busy === 'rate' ? 'Saving rate…' : 'Save pay rate'}</button></form><section className="labour-panel" aria-label="Daily pay rate history"><h3>Rate history</h3>{rateHistory.length ? <div className="labour-team-list">{rateHistory.map(rate => <article key={rate.id}><div className="labour-record-heading"><div><h4>{money(Number(rate.daily_rate))} per day</h4><p>{rateDateLabel(rate.effective_from)} – {rate.effective_until ? rateDateLabel(rate.effective_until) : 'until next change'}</p></div><button type="button" className="button-secondary" disabled={!!busy} aria-label={`Edit rate from ${rateDateLabel(rate.effective_from)}`} onClick={() => { setRateEffectiveDate(rate.effective_from); setRateInput(formattedAmount(String(rate.daily_rate))); setMessage('') }}>Edit</button></div></article>)}</div> : <p>No changes recorded. The default is ₹450 per day until the first effective date.</p>}</section></>}
     </Sheet>
     <ConfirmDialog open={discardingWeek} title="Discard payment changes?" onCancel={() => setDiscardingWeek(false)} onConfirm={cancelWeekEdit} confirmLabel="Discard changes">Your saved payments will stay as they were.</ConfirmDialog>
     <ConfirmDialog open={!!pendingSelection} title="Leave this unsaved payment?" onCancel={() => setPendingSelection(null)} onConfirm={() => { if (pendingSelection) applySelection(pendingSelection) }} confirmLabel="Discard changes" confirmVariant="danger">Your changes for {friendlyDate(openWednesday)} have not been saved. Cancel to return and save, or discard changes to choose another week.</ConfirmDialog>

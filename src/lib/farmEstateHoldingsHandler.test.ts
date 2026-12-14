@@ -23,15 +23,76 @@ function setup() {
   const authenticate = vi.fn().mockResolvedValue('verified-user-id'), claimUserLookup = vi.fn().mockResolvedValue(true)
   const getStatus = vi.fn().mockResolvedValue(status), setProfile = vi.fn().mockResolvedValue(undefined)
   const setMatchExcluded = vi.fn().mockResolvedValue(true)
+  const includeMatch = vi.fn().mockResolvedValue(true)
   const claimJob = vi.fn().mockResolvedValue(null), finishJob = vi.fn().mockResolvedValue(true)
   const lookup = vi.fn().mockResolvedValue(record), options = vi.fn().mockResolvedValue({ identity: { villageCode: identity.villageCode, surveyNumber: identity.surveyNumber },
     entries: [{ surnoc: '*', hissaNumber: '1' }], sourceUrl: record.sourceUrl, retrievedAt: record.retrievedAt })
-  const deps = { authenticate, claimUserLookup, getStatus, setProfile, setMatchExcluded, claimJob, finishJob, lookup, options }
+  const deps = { authenticate, claimUserLookup, getStatus, setProfile, setMatchExcluded, includeMatch, claimJob, finishJob, lookup, options }
   return { ...deps, handler: createEstateHoldingsHandler(deps, secret), deps }
 }
 afterEach(() => { vi.useRealTimers() })
 
 describe('private estate holdings endpoint', () => {
+  it('verifies a live exact RTC before adding it privately without changing the configured holder', async () => {
+    const deps = setup()
+    const otherHolderRecord = { ...record, owners: [{ ...owner, name: 'Another recorded holder' }] }
+    deps.lookup.mockResolvedValue(otherHolderRecord)
+    const response = await deps.handler(browserRequest({ mode: 'include', identity }))
+    expect(response.status).toBe(200); expect(response.headers.get('Cache-Control')).toBe('no-store')
+    expect(deps.getStatus).toHaveBeenCalledTimes(2)
+    expect(deps.claimUserLookup).toHaveBeenCalledWith('verified-user-id')
+    expect(deps.lookup).toHaveBeenCalledWith(identity)
+    expect(deps.includeMatch).toHaveBeenCalledWith('verified-user-id', identity, otherHolderRecord)
+    expect(deps.setProfile).not.toHaveBeenCalled(); expect(deps.finishJob).not.toHaveBeenCalled()
+    expect(await response.json()).toEqual(status)
+  })
+  it('keeps unconfigured accounts in the choose-holder flow before spending an RTC lookup', async () => {
+    const deps = setup(); deps.getStatus.mockResolvedValue(null)
+    const response = await deps.handler(browserRequest({ mode: 'include', identity }))
+    expect(response.status).toBe(409)
+    expect(deps.claimUserLookup).not.toHaveBeenCalled(); expect(deps.lookup).not.toHaveBeenCalled(); expect(deps.includeMatch).not.toHaveBeenCalled()
+  })
+  it('accepts no forged ownership, acreage, holder or account fields in an inclusion request', async () => {
+    const deps = setup()
+    for (const input of [
+      { mode: 'include', identity, matchedAcres: 999 }, { mode: 'include', identity, record },
+      { mode: 'include', identity, holderName }, { mode: 'include', identity, userId: 'foreign-user' },
+      { mode: 'include', identity, landCode: 'forged' },
+      { mode: 'include', identity: { ...identity, villageCode: 'foreign' } },
+      { mode: 'include', identity: { ...identity, hissaNumber: '' } },
+      { mode: 'include', identity: { ...identity, userId: 'foreign' } }, { mode: 'include', identity: null }
+    ]) expect((await deps.handler(browserRequest(input))).status).toBe(400)
+    expect(deps.getStatus).not.toHaveBeenCalled(); expect(deps.claimUserLookup).not.toHaveBeenCalled(); expect(deps.lookup).not.toHaveBeenCalled(); expect(deps.includeMatch).not.toHaveBeenCalled()
+  })
+  it('requires authentication and rate-limits inclusion before contacting the official RTC service', async () => {
+    const deps = setup()
+    deps.authenticate.mockResolvedValueOnce(null)
+    expect((await deps.handler(browserRequest({ mode: 'include', identity }))).status).toBe(401)
+    expect(deps.getStatus).not.toHaveBeenCalled()
+    deps.claimUserLookup.mockResolvedValue(false)
+    const response = await deps.handler(browserRequest({ mode: 'include', identity }))
+    expect(response.status).toBe(429); expect(response.headers.get('Retry-After')).toBe('60')
+    expect(deps.lookup).not.toHaveBeenCalled(); expect(deps.includeMatch).not.toHaveBeenCalled()
+  })
+  it('rejects another parcel or unavailable official data without storing a manual inclusion', async () => {
+    const deps = setup()
+    deps.lookup.mockResolvedValueOnce({ ...record, identity: { ...identity, hissaNumber: '2' } })
+    expect((await deps.handler(browserRequest({ mode: 'include', identity }))).status).toBe(503)
+    deps.lookup.mockRejectedValueOnce(new Error('private upstream cookie and owner rows'))
+    const response = await deps.handler(browserRequest({ mode: 'include', identity }))
+    expect(response.status).toBe(503); expect(await response.text()).not.toContain('private upstream')
+    expect(deps.includeMatch).not.toHaveBeenCalled()
+  })
+  it('fails closed if a profile disappears or inclusion persistence is unavailable', async () => {
+    const deps = setup(); deps.includeMatch.mockResolvedValue(false)
+    expect((await deps.handler(browserRequest({ mode: 'include', identity }))).status).toBe(409)
+    expect(deps.getStatus).toHaveBeenCalledTimes(1)
+    const withoutInclusion = createEstateHoldingsHandler({ ...deps.deps, includeMatch: undefined }, secret)
+    expect((await withoutInclusion(browserRequest({ mode: 'include', identity }))).status).toBe(503)
+    deps.includeMatch.mockRejectedValue(new Error('private persistence details'))
+    const response = await deps.handler(browserRequest({ mode: 'include', identity }))
+    expect(response.status).toBe(503); expect(await response.text()).not.toContain('private persistence')
+  })
   it('removes and restores only an authenticated account exact match without an official lookup', async () => {
     const deps = setup()
     for (const mode of ['exclude', 'restore']) {

@@ -5,6 +5,27 @@ const identity={villageCode:'2301110038',surveyNumber:'72',surnoc:'*',hissaNumbe
 const match={identity,matchedAcres:1.25,landCode:'synthetic-land',lastCheckedAt:'2026-10-07T03:00:00Z'}
 const status={holderName:'Synthetic holder',configuredAt:'2026-10-07T02:00:00Z',matches:[match],surveysTotal:518,surveysChecked:4,recordsChecked:8,pending:600,unavailable:0,lastCheckedAt:match.lastCheckedAt}
 describe('private holder status client',()=>{
+  it('sends only the exact inclusion identity and preserves a manual reference with unknown acreage', async () => {
+    const signal = new AbortController().signal
+    const included = { ...match, matchedAcres: null, manuallyIncluded: true }
+    const invoke = vi.fn().mockResolvedValue({ data: { ...status, matches: [{ ...included, ownerName: 'discard' }] }, error: null })
+    expect(await loadEstateHolderStatus(signal, { mode: 'include', identity: { ...identity, villageCode: '2301110038' } }, invoke)).toEqual({ ...status, matches: [included] })
+    expect(invoke).toHaveBeenCalledWith({ mode: 'include', identity }, signal)
+  })
+  it('strictly validates manual provenance for both active and removed matches', async () => {
+    for (const manuallyIncluded of [null, 'true', 1, {}]) {
+      for (const key of ['matches', 'excludedMatches']) {
+        const invoke = vi.fn().mockResolvedValue({ data: { ...status, [key]: [{ ...match, manuallyIncluded }] }, error: null })
+        await expect(loadEstateHolderStatus(new AbortController().signal, undefined, invoke)).rejects.toThrow('could not be verified')
+      }
+    }
+    const data = { ...status, matches: [{ ...match, manuallyIncluded: false }] }
+    expect(await loadEstateHolderStatus(new AbortController().signal, undefined, vi.fn().mockResolvedValue({ data, error: null }))).toEqual(data)
+  })
+  it('reports inclusion failure without exposing source or persistence details', async () => {
+    const invoke = vi.fn().mockResolvedValue({ data: null, error: new Error('private official owner rows') })
+    await expect(loadEstateHolderStatus(new AbortController().signal, { mode: 'include', identity: { ...identity, villageCode: '2301110038' } }, invoke)).rejects.toThrow('survey could not be added')
+  })
   it('retains and whitelists durable removed identities when no matching job remains', async () => {
     const invoke = vi.fn().mockResolvedValue({ data: { ...status, matches: [], excludedMatches: [], excludedIdentities: [{ ...identity, userId: 'foreign', ownerName: 'discard' }] }, error: null })
     expect(await loadEstateHolderStatus(new AbortController().signal, undefined, invoke)).toEqual({ ...status, matches: [], excludedMatches: [], excludedIdentities: [identity] })

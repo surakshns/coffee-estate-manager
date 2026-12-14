@@ -1,4 +1,5 @@
 import type { Dataset, EstateData } from './types'
+import { rateEffectiveFrom, validRateDate } from './labourRates'
 
 export type ImportPlan = { table: string; rows: Record<string, unknown>[]; onConflict?: string; rpc?: 'import_weekly_payments'; replacements: number }
 type Row = Record<string, string>
@@ -66,10 +67,13 @@ export function prepareImport(dataset: Dataset, rows: Row[], data: EstateData): 
       return { worker_id, week_start, amount: excluded ? 0 : amount, days_worked: excluded ? 0 : days, daily_rate: row.daily_rate?.trim() ? number('daily_rate') : null, loan_deduction: excluded ? 0 : loan_deduction, excluded }
     }
     if (dataset === 'labourRates') {
-      const rate_year = number('rate_year', 2000, 2200, undefined, true)
-      once(String(rate_year))
-      if (data.labourRates.some(item => item.rate_year === rate_year)) replacements++
-      return { rate_year, daily_rate: number('daily_rate') }
+      const effective_from = row.effective_from?.trim() ? date('effective_from') : `${number('rate_year', 2000, 2200, undefined, true)}-01-01`
+      if (!validRateDate(effective_from)) return fail('Effective date must be between 2000 and 2200.')
+      const rate_year = Number(effective_from.slice(0, 4))
+      if (row.rate_year?.trim() && number('rate_year', 2000, 2200, undefined, true) !== rate_year) return fail('Rate year must match the effective date.')
+      once(effective_from)
+      if (data.labourRates.some(item => rateEffectiveFrom(item) === effective_from)) replacements++
+      return { rate_year, effective_from, daily_rate: number('daily_rate') }
     }
     if (dataset === 'workerLoans') {
       const kind = text('kind')
@@ -94,6 +98,6 @@ export function prepareImport(dataset: Dataset, rows: Row[], data: EstateData): 
     return fail('This record type cannot be imported from CSV.')
   })
   const table: Partial<Record<Dataset, string>> = { workers: 'workers', categories: 'expense_categories', weeklyPayments: 'weekly_payments', workerLoans: 'worker_loans', labourRates: 'labour_daily_rates', expenses: 'expenses', prices: 'coffee_prices', monthlyGuideEntries: 'monthly_tasks', production: 'production_records', sales: 'sales' }
-  const onConflict = dataset === 'weeklyPayments' ? 'worker_id,week_start' : dataset === 'labourRates' ? 'user_id,rate_year' : dataset === 'workers' || dataset === 'categories' ? 'id' : undefined
+  const onConflict = dataset === 'weeklyPayments' ? 'worker_id,week_start' : dataset === 'labourRates' ? 'user_id,effective_from' : dataset === 'workers' || dataset === 'categories' ? 'id' : undefined
   return { table: table[dataset]!, rows: inserts, onConflict, rpc: dataset === 'weeklyPayments' ? 'import_weekly_payments' : undefined, replacements }
 }

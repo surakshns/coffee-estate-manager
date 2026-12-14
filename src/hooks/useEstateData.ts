@@ -7,7 +7,7 @@ const tables = [
   ['workers', 'id,name,active,default_weekly_amount,default_days_worked,created_at', 'name', true],
   ['weekly_payments', 'id,worker_id,week_start,amount,excluded,days_worked,daily_rate,loan_deduction', 'week_start', false],
   ['worker_loans', 'id,worker_id,loan_date,amount,kind,notes', 'loan_date', false],
-  ['labour_daily_rates', 'id,rate_year,daily_rate', 'rate_year', false],
+  ['labour_daily_rates', 'id,rate_year,effective_from,daily_rate', 'effective_from', false],
   ['expense_categories', 'id,name,archived', 'name', true],
   ['expenses', 'id,expense_date,category_id,description,amount,expense_categories(name)', 'expense_date', false],
   ['coffee_prices', 'id,price_date,coffee_type,grade,source,price_per_kg', 'price_date', false],

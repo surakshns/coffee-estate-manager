@@ -20,6 +20,7 @@ export interface EstateHoldingMatch {
   matchedAcres: number | null
   landCode: string
   lastCheckedAt: string
+  manuallyIncluded?: boolean
 }
 export interface EstateHoldingsStatus {
   holderName: string
@@ -51,6 +52,7 @@ export interface EstateHoldingsDependencies {
   getStatus: (userId: string) => Promise<EstateHoldingsStatus | null>
   setProfile: (userId: string, holderName: string, identity: RtcLookupRequest, record: RtcRecord) => Promise<void>
   setMatchExcluded?: (userId: string, identity: RtcLookupRequest, excluded: boolean) => Promise<boolean>
+  includeMatch?: (userId: string, identity: RtcLookupRequest, record: RtcRecord) => Promise<boolean>
   claimJob: (signal?: AbortSignal) => Promise<EstateHolderJob | null>
   finishJob: (job: EstateHolderJob, result: EstateHolderJobResult | null, signal?: AbortSignal) => Promise<boolean>
   lookup?: (request: RtcLookupRequest, signal?: AbortSignal) => Promise<RtcRecord>
@@ -161,6 +163,19 @@ export function createEstateHoldingsHandler(dependencies: EstateHoldingsDependen
       if (suppliedSecret !== null && input.mode !== 'status') return json({ error: 'Unauthorized.' }, 401)
       if (input.mode === 'status') {
         onlyKeys(input, ['mode'])
+        return json(await dependencies.getStatus(userId))
+      }
+      if (input.mode === 'include') {
+        onlyKeys(input, ['mode', 'identity'])
+        const identity = validateRtcLookupRequest(input.identity)
+        if (!dependencies.includeMatch) throw new Error(UNAVAILABLE)
+        if (!await dependencies.getStatus(userId)) return json({ error: 'Choose your estate holder first, then add this survey.' }, 409)
+        if (!await dependencies.claimUserLookup(userId)) return json({ error: 'Too many RTC lookups. Wait a minute and retry.' }, 429)
+        const record = await lookup(identity)
+        requireRecordIdentity(record, identity)
+        // The user's inclusion is separate from official holder matching. Only
+        // an existing verified holder match can supply their recorded share.
+        if (!await dependencies.includeMatch(userId, identity, record)) return json({ error: 'Your estate holder changed. Refresh your estate and try again.' }, 409)
         return json(await dependencies.getStatus(userId))
       }
       if (input.mode === 'exclude' || input.mode === 'restore') {

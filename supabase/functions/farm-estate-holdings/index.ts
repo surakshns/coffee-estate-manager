@@ -23,6 +23,9 @@ Deno.serve(createEstateHoldingsHandler({
   async setMatchExcluded(userId, identity, excluded) {
     return checked(await admin.rpc('set_estate_holder_match_excluded', { p_user_id: userId, p_identity: identity, p_excluded: excluded })) === true
   },
+  async includeMatch(userId, identity, record) {
+    return checked(await admin.rpc('include_estate_holder_match', { p_user_id: userId, p_identity: identity, p_land_code: record.landCode })) === true
+  },
   async setProfile(userId, holderName, identity, record) {
     checked(await admin.rpc('configure_estate_holder', { p_user_id: userId, p_holder_name: holderName, p_anchor: identity }))
     const profile = checked(await admin.from('farm_estate_holder_profiles').select('holder_name,holder_aliases').eq('user_id',userId).single())
